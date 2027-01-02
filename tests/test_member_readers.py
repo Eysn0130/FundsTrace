@@ -1,6 +1,8 @@
 """Tables of one archive read side by side give exactly the plan of reading them one by one."""
+from collections.abc import Mapping
 import contextvars
 import csv
+import decimal
 import io
 import json
 import pkgutil
@@ -8,11 +10,12 @@ import sys
 import threading
 import zipfile
 
+import openpyxl
 import pytest
 
 import app
-from app import import_progress, member_readers, pdf_glyphs, table_archive, table_import
-from app.import_staging import PackedDetails
+from app import import_progress, member_readers, paths, pdf_glyphs, table_archive, table_import
+from app.import_staging import StagedSequence
 
 HEAD = ["交易时间", "交易流水号", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "账户余额", "摘要"]
 
@@ -41,8 +44,10 @@ def archive(members):
 
 def plain(value):
     """Every value with its type, in the plan's own order."""
-    if isinstance(value, (dict, PackedDetails)):
+    if isinstance(value, Mapping):
         return {str(key): plain(item) for key, item in value.items()}
+    if isinstance(value, StagedSequence):
+        return ["staged", *map(plain, value)]
     if isinstance(value, (list, tuple)):
         return [type(value).__name__, *map(plain, value)]
     if isinstance(value, (set, frozenset)):
@@ -62,7 +67,10 @@ def read(monkeypatch):
 
     monkeypatch.setattr(member_readers.Job, "result", result)
 
-    def run(payload, readers):
+    # How much memory is free here must not decide which way a test reads.
+    monkeypatch.setattr(member_readers.write_resources, "available_bytes", lambda: 64 * 1024**3)
+
+    def run(payload, readers, *, staged=False, kept=True):
         monkeypatch.setenv(member_readers.SETTING, str(readers))
         taken.clear()
         source = io.BytesIO(payload)
@@ -70,17 +78,19 @@ def read(monkeypatch):
         source.seek(0)
         try:
             plan = table_archive.parse(
-                source, profile, structure_reading=True, member_isolation=table_archive.MEMBER_ISOLATION_POLICY, amount_sign=True,
-                member_retention=table_archive.MEMBER_RETENTION_POLICY if profile in table_archive.EVIDENCE_PROFILES else None)
+                source, profile, structure_reading=True, amount_sign=True, _stage=staged, _operation_scopes=staged,
+                member_isolation=table_archive.MEMBER_ISOLATION_POLICY if kept else None,
+                member_retention=table_archive.MEMBER_RETENTION_POLICY if kept and profile in table_archive.EVIDENCE_PROFILES else None)
         except table_import.TableImportError as error:
             return str(error), list(taken)
-        pool = plan.pop("_details_pool", None)
+        pool, store = plan.pop("_details_pool", None), plan.pop("_plan_store", None)
         try:
             # json keeps the order of every mapping.
             return json.dumps(plain(plan), ensure_ascii=False), list(taken)
         finally:
-            if pool is not None:
-                pool.close()
+            for held in (pool, store):
+                if held is not None:
+                    held.close()
 
     return run
 
@@ -93,14 +103,161 @@ CURRENCY = [("一.csv", table(40, 6)), ("二.csv", table(40, 7, currency="USD"))
 LETTERS = [("一.csv", table(40, 8, letters=("D", "J"))), ("二.csv", table(40, 9, letters=("D", "D")))]
 
 
-@pytest.mark.parametrize("members", (MIXED, CURRENCY, LETTERS), ids=("mixed", "currency", "letters"))
-def test_side_by_side_is_one_by_one(read, members):
+def workbook(rows, seed):
+    book = openpyxl.Workbook()
+    for row in csv.reader(io.StringIO(table(rows, seed).decode("utf-8-sig"))):
+        book.active.append(row)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+BOOKS = [("一.xlsx", workbook(30, 10)), ("二.csv", table(30, 11)), ("三.xlsx", workbook(25, 12))]
+
+
+@pytest.mark.parametrize("staged", (False, True), ids=("plain", "staged"))
+@pytest.mark.parametrize("members,sent_back", ((MIXED, 2), (CURRENCY, 0), (LETTERS, 0), (BOOKS, 0)), ids=("mixed", "currency", "letters", "books"))
+def test_side_by_side_is_one_by_one(read, members, sent_back, staged):
     payload = archive(members)
-    alone, taken = read(payload, 0)
+    alone, taken = read(payload, 0, staged=staged)
     assert not taken and '"records"' in alone
-    beside, taken = read(payload, 3)
+    beside, taken = read(payload, 3, staged=staged)
     assert beside == alone
-    assert taken and all(taken)
+    # Only what a helper could not read is read again here.
+    assert any(taken) and taken.count(False) <= sent_back
+
+
+def helper(before):
+    """A helper that runs ``before`` first."""
+    return lambda memory: [sys.executable, "-B", "-c", "import sys; sys.path.insert(0, sys.argv.pop(1))\n"
+                           "from app import member_readers, table_archive, table_import\n" + before + "\nmember_readers.main()", str(paths.ROOT)]
+
+
+def test_a_lack_of_memory_in_a_helper_is_no_damaged_file(read, monkeypatch):
+    payload = archive(BOOKS)
+    alone, _ = read(payload, 0)
+    monkeypatch.setattr(member_readers, "_command", helper(
+        "def fail(*args, **options): raise MemoryError()\ntable_import._collect_rows = fail"))
+    beside, taken = read(payload, 2)
+    assert beside == alone and "一.xlsx" in alone
+    assert taken.count(False) >= 2
+
+
+NUL = HEAD[0].encode() + b",\0\xff\xfe\x81\n1,2\n"
+
+
+@pytest.mark.parametrize("members", (
+    [("a.xlsx", b"PK\x03\x04broken"), ("b.csv", NUL), ("c.csv", table(30, 1)), ("d.csv", table(30, 2))],
+    [("a.csv", NUL), ("b.xlsx", b"PK\x03\x04broken"), ("c.csv", table(30, 1)), ("d.csv", table(30, 2))],
+    [("a.csv", table(30, 1)), ("b.csv", table(30, 2)), ("c.xlsx", b"PK\x03\x04broken")],
+    [("a.csv", table(5, 1)), ("b.csv", NUL), ("../c.csv", table(5, 2))]), ids=("book", "text", "limit", "path"))
+def test_the_first_error_of_the_archive_is_the_one_told(read, monkeypatch, members):
+    for limit in ("MAX_RECORDS", "EVIDENCE_MAX_RECORDS"):
+        monkeypatch.setattr(table_archive, limit, 40)
+    payload = archive([("note.xlsx", workbook(2, 9)), *members])  # a workbook beside tables: the reading that takes both
+    alone, _ = read(payload, 0, kept=False)
+    beside, taken = read(payload, 3, kept=False)
+    assert taken and '"records"' not in alone
+    assert beside == alone
+
+
+def test_the_settings_of_a_reading_and_its_marks_travel_with_it(monkeypatch):
+    monkeypatch.setattr(member_readers, "_command", helper(
+        "def leaf(payload, *, path, details_pool):\n"
+        "    for place in member_readers.MARKED: member_readers._variable(place).get()[0] = path == 'marked'\n"
+        "    return {'part': [payload, [member_readers._variable(place).get() for place in member_readers.SENT]], 'unread': path == 'unread'}\n"
+        "table_archive.read_leaf = leaf"))
+
+    def ask(readers, path):
+        job = readers.submit({"path": path, "packed": False}, b"SYN", 1)
+        answer = job.result()
+        readers.release(job)
+        return answer
+
+    def run():
+        for number, place in enumerate(member_readers.SENT):
+            member_readers._variable(place).set(("SYN", number))
+        marks = [[False] for _ in member_readers.MARKED]
+        for place, mark in zip(member_readers.MARKED, marks):
+            member_readers._variable(place).set(mark)
+        readers = member_readers.Readers(1, 2**40)
+        try:
+            for path, expected in (("plain", False), ("marked", True)):
+                leaf, told = ask(readers, path)
+                assert leaf["part"] == [b"SYN", [("SYN", number) for number in range(len(member_readers.SENT))]]
+                assert told == [expected] * len(marks)
+                member_readers.take_marks(told)
+                assert marks == [[expected]] * len(marks)
+            assert ask(readers, "unread") is None
+            assert not readers.costs
+        finally:
+            readers.close()
+
+    contextvars.copy_context().run(run)
+
+
+def test_a_helper_ends_with_its_importer_in_the_middle_of_a_table():
+    reader = member_readers._Helper(0)
+    try:
+        arguments = {"path": "a.csv", "suffix": ".csv", "profile": table_archive.BANK_SOURCE_EVIDENCE_PROFILE, "packed": False}
+        settings = [(place, member_readers._variable(place).get()) for place in member_readers.SENT]
+        request = member_readers._dump((decimal.getcontext().copy(), settings, arguments))
+        member_readers._send(reader.process.stdin, member_readers._REQUEST, request)
+        member_readers._send(reader.process.stdin, member_readers._PAYLOAD, table(60_000, 1))
+        # Its first report of rows: it is in the middle of the table.
+        while not member_readers._receive(reader.process.stdout)[1]:
+            pass
+        reader.process.stdin.close()
+        assert reader.process.wait(timeout=10) == 0
+        with pytest.raises(EOFError):
+            while True:
+                assert member_readers._receive(reader.process.stdout)[0] == member_readers._PROGRESS
+    finally:
+        reader.end()
+
+
+def test_a_helper_without_a_sign_of_life_is_given_up(read, monkeypatch):
+    payload = archive([("a.csv", table(30, 1)), ("b.csv", table(30, 2))])
+    alone, _ = read(payload, 0)
+    monkeypatch.setattr(member_readers, "SILENCE", .5)
+    monkeypatch.setattr(member_readers, "_command", lambda memory: [sys.executable, "-c", "import time; time.sleep(60)"])
+    assert read(payload, 2) == (alone, [False, False])
+
+
+def test_open_members_stay_within_the_memory(monkeypatch, read):
+    """Nested tables count as well, and what does not fit is read by the importer."""
+    small = table(40, 1)
+    cost = member_readers.member_cost(small, ".csv")
+    opened, most = [], []
+    submit = member_readers.Readers.submit
+
+    def watched(readers, arguments, payload, cost):
+        job = submit(readers, arguments, payload, cost)
+        opened.append(arguments["path"])
+        most.append(sum(readers.costs) + max(readers.costs) + readers.count * member_readers.HELPER_BYTES)
+        assert most[-1] <= readers.room
+        return job
+
+    monkeypatch.setattr(member_readers.Readers, "submit", watched)
+    payload = archive([("a.csv", small), ("b.zip", archive([("c.csv", table(40, 2)), ("large.csv", table(400, 3))])), ("d.csv", table(40, 4))])
+    alone, _ = read(payload, 0)
+    monkeypatch.setattr(member_readers, "_room", lambda: 2 * member_readers.HELPER_BYTES + 3 * cost + 1000)
+    beside, taken = read(payload, 2)
+    assert beside == alone
+    assert opened == ["a.csv", "b.zip/c.csv", "d.csv"] and all(taken)
+
+
+def test_members_behind_a_slow_table_do_not_pile_up(read, monkeypatch):
+    monkeypatch.setattr(table_archive, "_WAITING_BYTES", 3000)
+    payload = archive([("a.csv", table(200, 1)), *((f"{number}.png", b"\x89PNG" + bytes(1000)) for number in range(8)), ("b.csv", table(30, 2))])
+    order = []
+    plan, result = table_archive.import_attachments.plan, member_readers.Job.result
+    monkeypatch.setattr(table_archive.import_attachments, "plan", lambda *args, **options: order.append("kept") or plan(*args, **options))
+    monkeypatch.setattr(member_readers.Job, "result", lambda job: order.append("table") or result(job))
+    alone, _ = read(payload, 0)
+    order.clear()
+    assert read(payload, 2)[0] == alone
+    assert order == ["table", *["kept"] * 8, "table"]
 
 
 def test_an_archive_error_is_the_same(read):
@@ -111,14 +268,15 @@ def test_an_archive_error_is_the_same(read):
 def test_a_helper_that_ends_leaves_its_member_to_the_importer(read, monkeypatch):
     payload = archive([(f"{number}.csv", table(30, number)) for number in range(1, 5)])
     alone, _ = read(payload, 0)
-    monkeypatch.setattr(member_readers, "_command", lambda: [sys.executable, "-c", "import sys; sys.stdin.buffer.read(9)"])
+    monkeypatch.setattr(member_readers, "_command", lambda memory: [sys.executable, "-c", "import sys; sys.stdin.buffer.read(9)"])
     beside, taken = read(payload, 2)
     assert beside == alone
-    assert taken == [False] * 4
+    # After three in a row the importer starts no more of them.
+    assert len(taken) >= 3 and not any(taken)
 
 
 def test_a_cancelled_preview_stops_its_helpers(read, monkeypatch):
-    monkeypatch.setattr(member_readers, "_command", lambda: [sys.executable, "-c", "import time; time.sleep(60)"])
+    monkeypatch.setattr(member_readers, "_command", lambda memory: [sys.executable, "-c", "import time; time.sleep(60)"])
     event = threading.Event()
     timer = threading.Timer(.5, event.set)
     timer.start()
@@ -144,16 +302,16 @@ def test_small_archives_and_open_answers_stay_in_one_process(monkeypatch):
     monkeypatch.delenv(member_readers.SETTING, raising=False)
     monkeypatch.setattr(member_readers.os, "cpu_count", lambda: 8)
     monkeypatch.setattr(member_readers.write_resources, "available_bytes", lambda: 64 * 1024**3)
-    large = [member_readers.LEAST_BYTES] * 3
-    for sizes, expected in (([10, 10], None), (large[:1], None), (large, 3)):
-        with member_readers.for_archive(sizes) as readers:
+    large = member_readers.LEAST_BYTES
+    for size, tables, expected in ((large - 1, True, None), (large, False, None), (large, True, member_readers.MOST)):
+        with member_readers.for_archive(size, tables) as readers:
             assert (readers and readers.count) == expected
-    with table_import.member_scope("a.csv"), member_readers.for_archive(large) as readers:
+    with table_import.member_scope("a.csv"), member_readers.for_archive(large, True) as readers:
         assert readers is None
     # Without memory to spare one process reads everything; unknown memory counts as none.
     for free in (None, 2 * 1024**3):
         monkeypatch.setattr(member_readers.write_resources, "available_bytes", lambda free=free: free)
-        with member_readers.for_archive(large) as readers:
+        with member_readers.for_archive(large, True) as readers:
             assert readers is None
 
 

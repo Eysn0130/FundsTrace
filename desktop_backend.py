@@ -426,9 +426,9 @@ def knowledge_child(argv):
         from app.services.knowledge import intake
         intake.main()
         return True
-    if argv == ["--table-reader"]:
+    if argv[:1] == ["--table-reader"] and len(argv) == 2 and argv[1].isdecimal():
         from app import member_readers
-        member_readers.main()
+        member_readers.main(int(argv[1]))
         return True
     if argv == ["--pdf-glyphs"]:
         from app import pdf_glyphs

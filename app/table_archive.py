@@ -188,7 +188,9 @@ _UNREADABLE_MEMBER_ERRORS = {
 }
 
 
-_TABLE_SUFFIXES = frozenset((".csv", ".tsv", ".txt", ".xlsx", ".xls"))
+_SPLIT_SUFFIXES = frozenset((".csv", ".tsv", ".txt", ".xlsx", ".xls"))
+# Members that wait for an earlier table may keep this many bytes.
+_WAITING_BYTES = 64 * 1024 * 1024
 _TRANSACTION = frozenset(table_import.BANK_FEEDBACK_32_COLUMNS)
 AUXILIARY_SCHEMAS = {
     "manifest": tuple("任务流水号 银行名称 主体类别 证账号码 账卡号 发送时间 反馈时间 反馈结果 入库状态 请求单号 查询结果".split()),
@@ -2448,11 +2450,12 @@ def read_leaf(payload, path, suffix, *, profile, as_pdf=False, details_pool=None
 
     It knows nothing of the other members, so member_readers may run it in another process. ``found``: what the
     member states for the rest of the upload (``_parse_with_notes``). ``reason``: why it is retained unread.
+    ``unread``: whether the reading failed and the member is only kept.
     """
-    found, reason = {}, None
+    found, reason, unread = {}, None, False
 
     def leaf(part, intake=False):
-        return {"part": part, "intake": intake, "found": found, "reason": reason}
+        return {"part": part, "intake": intake, "found": found, "reason": reason, "unread": unread}
 
     try:
         if not books and member_retention == MEMBER_RETENTION_POLICY and suffix in {".csv", ".tsv", ".txt"}:
@@ -2600,6 +2603,7 @@ def read_leaf(payload, path, suffix, *, profile, as_pdf=False, details_pool=None
         # A frozen reading that does not fit is no damaged member.
         raise
     except table_import.TableImportError as error:
+        unread = True
         if member_retention == MEMBER_RETENTION_POLICY and str(error) in _UNREADABLE_MEMBER_ERRORS:
             part = _unreadable_member(payload, path)
         elif member_isolation and str(error) not in _PACKAGE_MEMBER_ERRORS:
@@ -2746,28 +2750,38 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                 plan["_plan_store"].member_note_encoded_bytes += details_pool._memory_bytes + details_pool._spool_bytes
                 details_pool.close()
 
-    readers, waiting = None, deque()
+    readers, waiting, held = None, deque(), 0
 
     def begin(path, prefix, payload, suffix, as_pdf):
         """Read a table member, here or beside the others; what it holds is merged in the archive's order."""
-        arguments = dict(payload=payload, path=path, suffix=suffix, profile=profile, as_pdf=as_pdf,
+        arguments = dict(path=path, suffix=suffix, profile=profile, as_pdf=as_pdf,
                          member_retention=member_retention, member_isolation=member_isolation,
                          narrative_decisions=narrative_decisions, trial_members=trial_members,
                          ordinary_source_posting=ordinary_source_posting,
                          transaction_status_policy=transaction_status_policy,
                          foreign_elsewhere=(_member_notes or {}).get(path), collect=_collect is not None,
                          amount_sign=amount_sign)
-        job = readers.submit({**arguments, "packed": details_pool is not None}) if readers is not None and not books else None
+        job = None
+        # A PDF starts a reader of its own; an archive of books is read as one.
+        if readers is not None and not as_pdf and (cost := member_readers.member_cost(payload, suffix)) is not None:
+            while waiting and not readers.fits(cost):
+                run_first()
+            if readers.fits(cost):
+                job = readers.submit({**arguments, "packed": details_pool is not None}, payload, cost)
 
         def finish():
-            answer = job.result() if job is not None else None
-            if answer is not None:
-                leaf, marks = answer
-                member_readers.take_marks(marks)
-            else:
-                leaf = read_leaf(**arguments, details_pool=working_pool(), books=books)
-            take(leaf, path, prefix, as_pdf)
-        in_turn(finish, job)
+            try:
+                answer = job.result() if job is not None else None
+                if answer is not None:
+                    leaf, marks = answer
+                    member_readers.take_marks(marks)
+                else:
+                    leaf = read_leaf(payload, **arguments, details_pool=working_pool(), books=books)
+                take(leaf, path, prefix, as_pdf)
+            finally:
+                if job is not None:
+                    readers.release(job)
+        in_turn(finish, job, len(payload))
 
     def take(leaf, path, prefix, as_pdf):
         part, found = leaf["part"], leaf["found"]
@@ -2797,20 +2811,30 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                 plan.get(table_import.table_amount_sign.AFFECTED, False) or affected)
         merge(part, path, prefix)
 
-    def in_turn(action, job=None):
-        """Run ``action`` after those of all earlier members."""
-        if job is None and not waiting:
+    def run_first():
+        nonlocal held
+        _, action, size = waiting.popleft()
+        held -= size
+        try:
             action()
-            return
-        waiting.append((job, action))
-        running = sum(job is not None for job, _ in waiting)
-        while waiting and (waiting[0][0] is None or waiting[0][0].done.is_set() or running > readers.count):
-            first, action = waiting.popleft()
-            running -= first is not None
-            action()
+        except BaseException:
+            # Members after the one that fails are not read any more, as when one is read after the other.
+            waiting.clear()
+            raise
 
-    def keep(path, prefix, planned, *args, **options):
-        in_turn(lambda: merge(planned(*args, **options), path, prefix))
+    def in_turn(action, job=None, size=0):
+        """Run ``action`` after those of all earlier members. ``size``: the bytes it keeps until then."""
+        nonlocal held
+        waiting.append((job, action, size))
+        held += size
+        running = sum(job is not None for job, _, _ in waiting)
+        while waiting and (waiting[0][0] is None or waiting[0][0].done.is_set() or held > _WAITING_BYTES
+                           or running > readers.count):
+            running -= waiting[0][0] is not None
+            run_first()
+
+    def keep(path, prefix, planned, payload, *args, **options):
+        in_turn(lambda: merge(planned(payload, *args, **options), path, prefix), size=len(payload))
 
     def note(key, path, value):
         in_turn(lambda: plan.setdefault(key, {}).update({path: value}))
@@ -2821,20 +2845,20 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
         if depth or books:
             yield
             return
-        sizes = [info.file_size for info in archive.infolist()
-                 if not info.is_dir() and PurePosixPath(info.filename).suffix.lower() in _TABLE_SUFFIXES]
-        with member_readers.for_archive(sizes) as readers:
+        entries = [info for info in archive.infolist() if not info.is_dir()]
+        tables = sum(PurePosixPath(info.filename).suffix.lower() in _SPLIT_SUFFIXES for info in entries)
+        # A nested archive may hold several tables.
+        nested = any(info.filename.lower().endswith((".zip", ".rar", ".7z")) for info in entries)
+        with member_readers.for_archive(sum(info.file_size for info in entries), tables > 1 or nested) as readers:
             try:
                 yield
-            except member_readers.Stopped:
-                raise
             except Exception:
-                # An earlier member's own error comes first, as when one is read after the other.
+                # What is wrong with the archive comes after an earlier member's own error.
                 while waiting:
-                    waiting.popleft()[1]()
+                    run_first()
                 raise
             while waiting:
-                waiting.popleft()[1]()
+                run_first()
 
     def visit(stream, prefix="", depth=0, shown_prefix=""):
         try:
