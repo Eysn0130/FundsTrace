@@ -119,6 +119,18 @@ def test_a_case_beyond_its_room_and_a_read_outside_a_transaction_keep_the_views(
         assert _total(case_id)["n"] == 400 and not db.con()._tables
 
 
+def test_the_room_goes_by_the_texts_the_records_hold(monkeypatch):
+    """Nothing spills to a disk: tables larger than their share ended a whole write for want of memory."""
+    case_id = _case(400)
+    monkeypatch.setattr(db, "_limit_text", lambda connection: "16 MiB")
+    with db.transaction(), case_book.kept(case_id):
+        assert _total(case_id)["n"] == 400 and db.con()._tables
+    with db.transaction():
+        db.x("update flows set summary=repeat('合成', 480) where case_id=?", [case_id])
+        with case_book.kept(case_id):
+            assert _total(case_id)["n"] == 400 and not db.con()._tables
+
+
 def test_a_write_the_rule_missed_fails_the_tests(monkeypatch):
     case_id = _case()
     assert case_book.verify, "the suite checks every kept table"
