@@ -136,7 +136,7 @@ def test_implicit_scale_and_unanswered_owner_remain_independent(client, database
 
     owner = check(src, ["status", "unit", "account"])
     assert owner["source_row"] == 4 and owner["table_account"]["value"] is None
-    assert respond(client, database, case, src, path, 3, "万元", status=422, field="unit") == "answer_invalid"
+    assert respond(client, database, case, src, path, 3, "捆", status=422, field="unit") == "answer_invalid"
     src = respond(client, database, case, src, path, 4, "statement")
     assert check(src, ["status", "unit"])["table_account"]["value"] == "statement"
     src = respond(client, database, case, src, path, 4, None)
