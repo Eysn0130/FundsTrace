@@ -5,7 +5,8 @@ import csv
 import decimal
 import io
 import json
-import pkgutil
+from pathlib import Path
+import re
 import sys
 import threading
 import zipfile
@@ -316,11 +317,47 @@ def test_small_archives_and_open_answers_stay_in_one_process(monkeypatch):
 
 
 def test_every_reading_setting_is_decided_for_the_helpers():
-    from app.services import trial_delayed_pair  # noqa: F401 - the last module a member's reading loads
+    """Read from the sources, so that a module loaded late counts as well."""
     listed = {*member_readers.SENT, *member_readers.MARKED, *member_readers.ALONE, *member_readers.LOCAL}
-    top = {f"app.{module.name}" for module in pkgutil.iter_modules(app.__path__)}
-    found = {(name.removeprefix("app."), key) for name, module in list(sys.modules.items()) if name in top
-             for key, value in vars(module).items() if isinstance(value, contextvars.ContextVar)}
-    # A module that only imports another's variable holds the same object.
-    known = {id(member_readers._variable(place)) for place in listed}
-    assert not [place for place in found if id(member_readers._variable(place)) not in known]
+    root = Path(app.__file__).parent
+    written = {(".".join(path.relative_to(root).with_suffix("").parts), name) for path in root.rglob("*.py")
+               for name in re.findall(r"^(\w+)(?:\s*:[^=\n]+)?\s*=\s*(?:contextvars\.)?ContextVar\(", path.read_text("utf-8"), re.M)}
+    assert written and not written - listed
+    assert all(isinstance(member_readers._variable(place), contextvars.ContextVar) for place in listed)
+
+
+def test_a_helper_that_cannot_be_ended_strands_no_table(read, monkeypatch):
+    payload = archive([(f"{number}.csv", table(30, number)) for number in range(1, 6)])
+    alone, _ = read(payload, 0)
+    monkeypatch.setattr(member_readers, "_command", lambda memory: [sys.executable, "-c", "import sys; sys.stdin.buffer.read(9)"])
+
+    def refused(process):
+        raise PermissionError("the process is just ending")
+
+    monkeypatch.setattr(member_readers.subprocess.Popen, "kill", refused)
+    monkeypatch.setattr(member_readers.subprocess.Popen, "poll", lambda process: None)
+    beside, taken = read(payload, 2)
+    assert beside == alone and not any(taken)
+
+
+@pytest.mark.parametrize("started", (0, 1))
+def test_a_system_without_more_threads_still_reads(read, monkeypatch, started):
+    payload = archive([(f"{number}.csv", table(30, number)) for number in range(1, 5)])
+    alone, _ = read(payload, 0)
+    start, readers = threading.Thread.start, []
+
+    def limited(thread):
+        if thread.name == "table-reader":
+            if len(readers) >= started:
+                raise RuntimeError("can't start new thread")
+            readers.append(thread)
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", limited)
+    beside, taken = read(payload, 3)
+    assert beside == alone
+    assert len(taken) == (4 if started else 0) and all(taken)
+
+
+def test_a_table_no_reader_will_take_is_left_to_the_importer():
+    assert member_readers.Job(b"", b"", 1, lambda: False).result() is None

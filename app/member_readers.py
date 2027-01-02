@@ -26,7 +26,7 @@ import threading
 import time
 import zipfile
 
-from . import import_progress, paths, pdf_glyphs, write_resources
+from . import diagnostics, import_progress, paths, pdf_glyphs, table_import, write_resources
 
 SETTING = "FUNDS_TRACE_READERS"
 ARGUMENT = "--table-reader"
@@ -63,7 +63,9 @@ MARKED = (("statement_evidence", "_USED"), ("identity_complement", "_USED"), ("r
 ALONE = (("table_import", "_MODEL_COLUMNS"), ("table_import", "_REGION_READINGS"), ("table_import", "_MEMBER_SCOPE"),
          ("table_import", "_WINDOW"), ("reversal_support", "_READBACK"))
 # These say who asks, not how a table is read.
-LOCAL = (("foreground", "_writing"), ("foreground", "_reading"), ("foreground", "_request"), ("pdf_glyphs", "_cancelled"))
+LOCAL = (("foreground", "_writing"), ("foreground", "_reading"), ("foreground", "_request"), ("pdf_glyphs", "_cancelled"),
+         ("services.desktop_model_trial", "_first_grant"), ("services.desktop_model_trial", "_kept_first"),
+         ("services.desktop_model_trial", "_paired_validation"), ("services.decisions.shown_text", "_ABOUT"))
 
 
 def _variable(place):
@@ -131,10 +133,20 @@ class _Helper:
             if data:
                 job.progress = pickle.loads(data)
 
+    def kill(self):
+        """Never raises: Windows refuses to end a process that is just ending by itself."""
+        try:
+            if self.process.poll() is None:
+                self.process.kill()
+        except OSError:
+            pass
+
     def end(self):
-        if self.process.poll() is None:
-            self.process.kill()
-        self.process.wait()
+        self.kill()
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass  # It ends with its closed input.
         for stream in (self.process.stdin, self.process.stdout):
             try:
                 stream.close()
@@ -142,12 +154,13 @@ class _Helper:
                 pass
 
 
-class Stopped(RuntimeError):
-    """The user cancelled the preview while helpers were reading."""
+class Stopped(table_import.TableImportError):
+    """The user cancelled the preview while helpers were reading; told as any reading that was stopped."""
 
 
 class Job:
-    def __init__(self, request, payload, cost):
+    def __init__(self, request, payload, cost, served=lambda: True):
+        self.served = served
         self.request, self.payload, self.cost = request, payload, cost
         self.progress = self.data = self.heard = self.helper = None
         self.done = threading.Event()
@@ -157,9 +170,11 @@ class Job:
         shown, cancelled = None, pdf_glyphs._cancelled.get()
         while not self.done.wait(.2):
             if cancelled is not None and cancelled.is_set():
-                raise Stopped("cancelled")
+                raise Stopped("反馈包读取或完整性校验失败，整包未接纳")
+            if self.heard is None and not self.served():
+                return None
             if self.heard is not None and time.monotonic() - self.heard > SILENCE:
-                self.helper.process.kill()  # Its thread then finds the pipe closed and ends the job without a plan.
+                self.helper.kill()  # Its thread then finds the pipe closed and ends the job without a plan.
             if self.progress is not None and self.progress != shown:
                 shown = self.progress
                 import_progress.rows_read(shown[0])
@@ -211,12 +226,19 @@ class Readers:
             request = _dump((decimal.getcontext().copy(), settings, arguments))
         except Exception:
             return None
-        job = Job(request, payload, cost)
-        self.costs.append(cost)
         if len(self._threads) < self.count:
             thread = threading.Thread(target=self._work, name="table-reader", daemon=True)
-            self._threads.append(thread)
-            thread.start()
+            try:
+                thread.start()
+            except RuntimeError:
+                # The system starts no more threads: those there are go on alone, or the importer does.
+                if not self._threads:
+                    return None
+                self.count = len(self._threads)
+            else:
+                self._threads.append(thread)
+        job = Job(request, payload, cost, lambda: any(thread.is_alive() for thread in self._threads))
+        self.costs.append(cost)
         self._jobs.put(job)
         return job
 
@@ -235,16 +257,18 @@ class Readers:
                         with self._lock:
                             self._helpers.add(helper)
                             if self._closed:
-                                helper.process.kill()
+                                helper.kill()
                     job.data = helper.read(job)
                     self._failed = 0
                     if job.cost > HELPER_BYTES:
                         # Python may keep the memory of a large table: the next one gets a new helper.
                         self._end(helper)
                         helper = None
-                except Exception:
+                except Exception as error:
                     # No helper, or one that ended: this member is read by the importer, the next by a new helper.
                     self._failed += 1
+                    if self._failed == FAILURES and not self._closed:
+                        diagnostics.record("table_readers_given_up", error=error)
                     if helper is not None:
                         self._end(helper)
                         helper = None
@@ -264,8 +288,7 @@ class Readers:
         with self._lock:
             self._closed = True
             for helper in self._helpers:
-                if helper.process.poll() is None:
-                    helper.process.kill()
+                helper.kill()
         for _ in self._threads:
             self._jobs.put(None)
         for thread in self._threads:
