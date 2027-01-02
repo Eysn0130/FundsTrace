@@ -167,7 +167,9 @@ from .table_import import _ISO_CURRENCIES
 # (mirror_couples); before, both sides counted without a word.
 # v97: two rows that write two proved numbers of each other's books are one transfer (number_proof._joined), and one proved number
 # is enough for the two books to be asked about.
-POLICY = "ledger-mirror-pairs-v97"
+# v98: a card that two accounts print means the other account also where the rows bear the holder's name, and the last row of a book
+# is shown by the balance before it (mirror_cards._shared_cards, _outermost).
+POLICY = "ledger-mirror-pairs-v98"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)

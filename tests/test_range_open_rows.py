@@ -269,17 +269,16 @@ def test_a_posted_row_in_gold_is_none_of_the_yuan_ledger(client, make_case):
     assert _range(cid)["conditional_group_share"] is None
 
 
-@pytest.mark.parametrize("currency,held", [("GLD", False), ("XAU", False), ("Q7", True)])
-def test_an_account_with_rows_in_gold_alone_holds_back_no_yuan(client, make_case, currency, held):
-    """The import cannot read such a code, books none of the rows, and so has no ledger of theirs either."""
+@pytest.mark.parametrize("currency", ["GLD", "XAU", "Q7"])
+def test_an_account_with_rows_in_gold_alone_holds_back_no_yuan(client, make_case, currency):
+    """Gold and any other unit count under their own code, in a fixed bank layout too (2027-01-02): none of it is yuan."""
     cid = _started(client, make_case)
     rows = [archives.transaction(**{"交易卡号": UNBOOKED, "交易币种": currency, "交易流水号": f"SYN-G{place}",
                                     "交易时间": f"2026-05-19 09:3{place}:00"}) for place in range(2)]
     complete(client, cid, archives.preview(client, cid, archives.archive(rows)))
-    [found] = db.q_raw("""select count(*) kept from import_records where case_id=? and disposition='unresolved'
-        and reason_code='invalid_currency'""", [cid])
-    assert found["kept"] == 2
-    assert _held(cid) is held
+    assert db.q_raw("select count(*) n from flows where case_id=? and currency=?", [cid, currency]) == [{"n": 2}]
+    assert not db.q_raw("select 1 from import_records where case_id=? and disposition='unresolved'", [cid])
+    assert not _held(cid)
 
 
 def test_gold_is_read_only_where_nothing_beside_it_writes_another_currency():
@@ -378,7 +377,9 @@ def _table(heading, *rows):
     (_TWO_COLUMNS, {"收入": "八", "支出": "0.00"}, True)])
 def test_an_amount_printed_as_zero_moves_nothing_and_one_nobody_read_may(client, make_case, heading, cells, held):
     cid = _started(client, make_case)
-    _add(client, cid, _table(heading, cells))
+    # A zero beside no time, account or balance is kept as a zero row; one beside an account still waits for its time.
+    nothing = cells["交易金额"] in ("0.00", "0") and "交易账号" not in cells if "交易金额" in cells else False
+    _add(client, cid, _table(heading, cells), "non_monetary" if nothing else "unresolved")
     assert _held(cid) is held
 
 

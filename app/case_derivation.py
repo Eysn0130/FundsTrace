@@ -33,8 +33,8 @@ _deriving = threading.local()  # .case: the case this thread derives
 _ended = threading.Event()  # the program closes
 _running = None  # the background thread that derives a case now
 
-_MESSAGES = {"memory": "内存不足，本案流水未能核对完成。请关闭占用内存的其他应用，重新打开 FundsTrace 后再试。",
-             "failed": "本案流水未能核对完成，请重新打开 FundsTrace 后再试。"}
+_MESSAGES = {"memory": "内存不足，本案流水未能核对完成。请关闭占用内存的其他应用，再到“案件与导入”页点“重新核对”。",
+             "failed": "部分流水未能核对完成，相关数字尚未确认。可在“案件与导入”页点“重新核对”。"}
 BUSY = "后台正在核对本案流水，请稍后再试。"
 
 
@@ -56,18 +56,23 @@ def waits(case_id):
     return reason(case_id) is not None
 
 
+def message(why):
+    """What a refusal for ``why`` (``reason``, ``account_identity.unread``) says: wait, or what to do once it broke off."""
+    return _MESSAGES.get(why, BUSY)
+
+
 def require(case_id):
     """Refuse to recalculate a case that waits, except to the thread that derives it."""
     if (why := reason(case_id)) is not None and getattr(_deriving, "case", None) != int(case_id):
         from .services.cases import ServiceError
-        raise ServiceError(409, "case_waits", _MESSAGES.get(why, BUSY))
+        raise ServiceError(409, "case_waits", message(why))
 
 
 def refuse_report(case_id):
     """Refuse to hand out figures of a case that waits: a report, a result the page saves as a file, a calculation."""
     if (why := reason(case_id)) is not None:
         from fastapi import HTTPException
-        raise HTTPException(409, _MESSAGES.get(why, BUSY), headers={"X-FundsTrace-Case": "waits"})
+        raise HTTPException(409, message(why), headers={"X-FundsTrace-Case": "waits"})
 
 
 def ending():
@@ -185,6 +190,7 @@ def settle(case_id):
                     if not unread:
                         _waiting[case_id] = why
                     _unread.discard(case_id)
+                decision_queue.feed(case_id)  # the question of an open card ends, rather than wait on
                 return False
             finally:
                 _running = None
@@ -197,6 +203,17 @@ def settle(case_id):
             tracing.refresh_later(case_id)
         decision_queue.source_changed(case_id)
         return True
+
+
+def derive_again(case_id):
+    """The user asks for a derivation that broke off: the case waits once more and is derived in the background. Whether
+    there was one; a case that waits or is being derived is left alone."""
+    with _guard:
+        if _waiting.get(int(case_id)) not in ("memory", "failed"):
+            return False
+        _waiting[int(case_id)] = "pending"
+    threading.Thread(target=settle, args=(int(case_id),), name="case-derivation", daemon=True).start()
+    return True
 
 
 def settle_all():

@@ -15,6 +15,7 @@ BALANCE_LINE_DEFAULT = "像结余行或结转行，不能证明是一笔交易�
 
 # A row whose figures alone look like a balance and whose words don't say so: it counts and asks (ruling of 2026-12-29).
 LIKE_BALANCE_REASON = "本行的金额等于余额，余额与更早的一行相同，也没有写对方，可能是结余行，不是一笔交易；原表没有写明，已照常计入"
+LIKE_OPENING_REASON = "本行是这个账户最早的一行，金额等于余额，没有写对方，文字又像结余又像一笔存入；原表没有写明，已照常计入"
 
 _TRADITIONAL = str.maketrans("餘額結轉頁帳過賬終總計貸", "余额结转页账过账终总计贷")
 _PERIOD = r"(?:期初|期末|上期|本期|年初|年末|上年度?末?|本年度?末?|去年|月初|月末|上月|本月|季初|季末|上季|本季|日初|日末|日终|上日|本日|昨日|当日|上页|本页|前页|承前|承上|结转|开户)"
@@ -92,6 +93,33 @@ TELLING_HEADING = re.compile("摘要|备注|備註|附言|用途|说明|說明|^
 def ends_in_balance(text):
     """Whether a cell closes with the word for a balance (活期存款余额, 取款后余额, 费用结存): it names no posting."""
     return bool(text) and table_structure_reading.plain(text).translate(_TRADITIONAL).endswith(("余额", "结余", "结存"))
+
+
+_BALANCE_WORD = re.compile("余额(?!宝|不足)|结余|结存|结转|承[前上]|承接|[过转][次下]页?|上日")
+_CARRIED = re.compile("结转|承[前上]|承接|[过转][次下]页?|上日|(?:上[期年月季页]|期初)[^，,；;。]{0,4}(?:余额|结余|结存)")
+_MOVED_IN = re.compile(r"(?:余额|结余|结存).*(?:转[入存]|存入)[\W_\d]*$")
+_KINDS_OF_MONEY = re.compile("账户|账号|存折|活期|定期|存款|取款|转[账存]|转入|人民币|本期|上期|旧[账折卡]|新[账折卡]|前|后|页|的")
+
+
+def moved_in(text):
+    """Whether a text ends by saying that a balance was moved in (旧卡余额转入, 余额转存): on a first row that may be a receipt."""
+    return bool(_MOVED_IN.search(table_structure_reading.plain(text).translate(_TRADITIONAL)))
+
+
+@lru_cache(maxsize=4096)
+def mixed_line(text):
+    """What a cell that isn't only a balance word says on a row whose amount is its balance: "balance" where a balance word
+    stands beside nothing but a kind of money (转账余额结转, 承前存款, 账户存款余额), "moved" where such a balance was moved in
+    (旧卡余额转入), "unclear" where other words stand there or it says 账户存款 alone, else ""."""
+    if not text or len(text) > 40 or line_kind(text):
+        return ""
+    said = table_structure_reading.plain(text).translate(_TRADITIONAL)
+    if _BALANCE_WORD.search(said):
+        if not re.sub(r"[\W_\d]", "", _KINDS_OF_MONEY.sub("", _BALANCE_WORD.sub("", said))):
+            return "moved" if moved_in(text) else "balance"
+        # 余额 inside a longer remark (a sentence about 理财) is no word of such a line (ruling of 2026-12-30).
+        return "unclear" if _CARRIED.search(said) or len(said) <= 12 and ends_in_balance(said) else ""
+    return "unclear" if re.fullmatch("账户(?:活期|定期)?存款", said) else ""
 
 
 def names_posting(text):

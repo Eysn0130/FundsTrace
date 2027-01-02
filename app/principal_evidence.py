@@ -66,6 +66,7 @@ def assess(case_id, rows, metadata=None):
                 for source in metadata.get(row["id"], {}).get("source_ids", [])}),
             "message": "来源声明的负账面余额不适用于非负账面容量模型"})
     conditions["opening_balance"] = opening
+    assessment.extend(unsettled(case_id))
     assessment.append({"condition": "opening_balance", "status": "inconsistency" if opening_error else "established" if opening is not None else "unknown",
         "kind": "derived_from_source" if opening is not None or opening_error else "missing_evidence",
         "source_ids": metadata.get(first["id"], {}).get("source_ids", []) if first else [],
@@ -74,6 +75,13 @@ def assess(case_id, rows, metadata=None):
         "message": "由首笔明确的交易后账面余额及方向反推紧邻前余额" if opening is not None else
             "来源反推首记录前余额为负，不适用于非负账面容量模型" if opening_error else "首条记录紧邻前的账面余额未知"})
     return conditions, assessment
+
+
+def unsettled(case_id):
+    """The condition that does not hold while the case's books are not compared: one book may stand here twice."""
+    from . import confirmed_totals
+    message = confirmed_totals.notice(case_id)
+    return [{"condition": "books_compared", "status": "unknown", "kind": "missing_evidence", "source_ids": [], "message": message}] if message else []
 
 
 def book_scope(assessment):

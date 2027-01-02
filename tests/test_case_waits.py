@@ -183,7 +183,10 @@ def test_short_of_memory_the_case_stays_readable_and_the_next_start_tries_again(
         case_derivation.settle_all()
         assert case_derivation.reason(cid) == "memory" and not differing(before, stored(database, cid))
         assert client.get("/api/graph", params={"case_id": cid}).json()["ledgers_unread"] == "memory"
-        assert client.get(f"/api/v1/cases/{cid}/stats").json()["unjudged_files"] == 3
+        # The overview opens, and offers to try again there.
+        overview = client.get(f"/api/v1/cases/{cid}/stats").json()
+        assert overview["unjudged_files"] == 3 and overview["certainty"]["state"] == "failed"
+        assert client.get(f"/api/v1/cases/{cid}/flows").status_code == 200
         case_derivation.settle_all()  # not again in this run
         # At opening too: the program starts, whatever the case's size.
         small.setattr(case_derivation, "OPENING_ROWS", 10**6)
@@ -328,7 +331,7 @@ def test_the_assistant_and_the_2_plus_1_leave_a_waiting_case_alone(database, mon
         case_database.give_way(cid)
     assert str(error.value) == case_database.BUSY or case_database.BUSY in error.value.args
     asked = []
-    waiting = decision_queue.DecisionQueue.__new__(decision_queue.DecisionQueue)
+    waiting = decision_queue.DecisionQueue(lambda: None)
     monkeypatch.setattr(decision_queue, "_calibrated", lambda domain: asked.append(domain))
     waiting.feed(cid)
     assert asked == []
@@ -606,10 +609,21 @@ def test_the_list_counts_a_settled_case_with_a_question_beside_a_large_derivatio
         if read != "now":
             beside.setattr(cases, "_case_counts", refused)
         during = listed()
+    unconfirmed = {**before[asked], "certainty": {"state": "pending", "confirmed": None, "open": None}}
     assert during.keys() == before.keys() and during[cid] == before[cid]
-    assert during[asked] == (before[asked] if read != "refused" else {**before[asked], "certainty": {"state": "pending", "confirmed": None, "open": None}})
+    assert during[asked] == (before[asked] if read != "refused" else unconfirmed)
+    # Once derived, the books of the large case are compared, on borrowed memory too: what was not read before then waits
+    # for that as well, and is not called confirmed. Nothing waits once it has ended.
+    compared, on = held(account_identity, "_joined")
     go.set()
     worker.join(60)
+    assert compared.wait(60) and not case_derivation.waits(cid)
+    assert database._active_headroom is not None and database._headroom_thread == account_identity._worker.ident
+    meanwhile = listed()
+    on.set()
+    assert meanwhile[asked] == (before[asked] if read == "before" else unconfirmed)
+    assert meanwhile[cid]["certainty"] == unconfirmed["certainty"]
+    assert account_identity.wait_idle(60)
     assert listed()[asked] == before[asked]
 
 

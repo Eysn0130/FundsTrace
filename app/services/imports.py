@@ -38,7 +38,7 @@ from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
 from app import return_interval, statement_evidence, unit_statement_reading
 from app import identity_complement as identity_reading
-from app import same_ledger_repeat, time_precision, transaction_time
+from app import row_readers, same_ledger_repeat, time_precision, transaction_time
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_column_decision, import_ready_evidence
@@ -520,6 +520,9 @@ def _accounts(rows):
     return sorted(seen.values(), key=lambda entry: -entry["count"])
 
 
+_ROWS_READ = "rows_read"  # On a parsed frame: its rows by the reader that read them (row_readers).
+
+
 def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, region_readings=None,
            unit_statement=None, retry_balance=None, explicit_statement=None, member_mappings=None, **options):
     """Parse a source; ``identity_complement`` turns the same-class identity reading on or off (None: as the caller's).
@@ -540,7 +543,8 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
         with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
               table_import.region_readings(**(region_readings or {})),
               unit_statement_reading.reading(unit_statement), return_interval.reading(retry_balance),
-              statement_evidence.reading(explicit_statement), table_archive.member_mappings(member_mappings)):
+              statement_evidence.reading(explicit_statement), table_archive.member_mappings(member_mappings),
+              row_readers.counting() as rows_read):
             identity_version = identity_reading.version()
             parsed = _parse_read(source, mode, mapping, **options)
     except table_import.ModelColumnError as error:
@@ -552,7 +556,15 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
         plan[identity_reading.PLAN_FLAG] = identity_version
         if used[0]:
             plan[identity_reading.AFFECTED] = True
+    if rows_read and parsed and hasattr(parsed[0], "attrs"):
+        parsed[0].attrs[_ROWS_READ] = row_readers.told(rows_read)
     return parsed
+
+
+def _tell_rows_read(import_id, parsed):
+    """One line of the diagnostics for a finished preview: how many rows each reader read."""
+    if rows_read := hasattr(parsed[0], "attrs") and parsed[0].attrs.pop(_ROWS_READ, None):
+        diagnostics.record("import_rows_read", import_id=import_id, rows_read=rows_read)
 
 
 def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profile=None, table_profile=None,
@@ -1758,6 +1770,12 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), retaine
     if plan is not None and plan["profile"] in _PDF_PROFILES:
         return
     store = plan.get("_plan_store") if plan is not None else None
+    # The preview compared these rows with one another and with an empty case. Where the plan is proven to be the same and
+    # the case is still empty, the same comparison would say the same.
+    met_nothing = False
+    if commit and store is not None and store.met_nothing and not (excluded_sources or retained_holds or retained_reasons or reviewed):
+        from .import_posting_overlap import anything_booked
+        met_nothing = not anything_booked(case_id) and import_preview_cache.unchanged(parsed)
     with store.working_maps() if store is not None and case_id is not None else nullcontext():
         matched = _bind_table_plan_history(case_id, parsed, source=source, excluded_sources=excluded_sources, reviewed=reviewed)
         if (case_id is not None and plan is not None
@@ -1767,12 +1785,16 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), retaine
             if preview_changes is not None and not plan.get(_HISTORY_ADMISSION):
                 preview_changes.enter_context(store.preview_holds(plan, stats))
             fresh = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit,
-                                                     excluded=excluded_sources, check_repeat_v2=check_repeat_v2)
+                                                     excluded=excluded_sources, check_repeat_v2=check_repeat_v2,
+                                                     met_nothing=met_nothing)
+            nothing = isinstance(fresh, import_posting_overlap.NothingMet) and not fresh.booked
+            met = fresh
             if answered := import_posting_overlap.answered_otherwise(case_id, plan, rows, excluded_sources) - fresh:
                 fresh = fresh | answered
                 plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(dict.fromkeys(answered, import_posting_overlap.ANSWERED_REASON))
             plan.pop(import_posting_overlap.BALANCED_HERE, None)
-            if balanced := import_posting_overlap.balanced_otherwise(case_id, plan, rows, excluded_sources, fresh | set(retained_holds)):
+            if not met_nothing and (balanced := import_posting_overlap.balanced_otherwise(
+                    case_id, plan, rows, excluded_sources, fresh | set(retained_holds), met)):
                 fresh = fresh | set(balanced)
                 plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(balanced)
             if commit:
@@ -1781,6 +1803,8 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), retaine
                 # (item 2). Only the commit reads it; a preview's plan stays as
                 # the preview cache stamped it.
                 plan[import_posting_overlap.FRESH_HOLD] = sorted(fresh)
+            elif store is not None:
+                store.met_nothing = nothing and met.edits == store.edits and not fresh and not plan.get(import_posting_overlap.BALANCED_HERE)
             holds = fresh | set(retained_holds)
             reasons = {number: code for number, code in (retained_reasons or {}).items() if number in holds - fresh}
             if reasons:    # Held by the preview alone: for the reason it showed.
@@ -2798,6 +2822,20 @@ def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence
                              if suffix in rar_archive.ARCHIVE_SUFFIXES else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
             if suffix in rar_archive.ARCHIVE_SUFFIXES and table_profile in table_archive.SUPPORTED_PROFILES and not books:
                 member_isolation = table_archive.MEMBER_ISOLATION_POLICY
+            # An isolated upload over a package limit continues as batches of whole members.
+            batched = batch is None and surface == "v1" and member_isolation and financial_scope is None
+            if batched and suffix == ".zip" and table_archive.listed_over_limit(source, table_profile):
+                # Reading up to the limit first would only be thrown away.
+                try:
+                    return _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence,
+                                           intake_trial, trial_members, None, table_profile)
+                except ServiceError as error:
+                    if cancelled.is_set():
+                        raise _PreviewCancelled() from None
+                    if error.status != 400:
+                        raise
+                    # The file cannot be read so: the reading below names what is wrong, as for every other archive.
+                    source.seek(0)
             try:
                 with pdf_glyphs.cancellable(cancelled):
                     parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
@@ -2820,10 +2858,8 @@ def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence
             except ServiceError as error:
                 if cancelled.is_set():
                     raise _PreviewCancelled() from None
-                # An isolated upload over a package limit continues as batches
-                # of whole members; a batch reports its limit to its caller.
-                if (batch is None and surface == "v1" and member_isolation and financial_scope is None
-                        and error.message in table_archive.BATCH_LIMIT_ERRORS):
+                # A batch reports its limit to its caller.
+                if batched and error.message in table_archive.BATCH_LIMIT_ERRORS:
                     return _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence,
                                            intake_trial, trial_members, error, table_profile)
                 raise
@@ -2919,6 +2955,7 @@ def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence
         if row_directions:
             request[import_column_decision.ROWS] = row_directions
         evidence_resolution.operation_context(parsed, session["sha256"])
+        rows_read = parsed[0].attrs.pop(_ROWS_READ, None) if hasattr(parsed[0], "attrs") else None
         pure_stamp = None if is_pdf else import_preview_cache.stamp(parsed)
         with db.transaction(), ExitStack() as preview_changes:
             if books:
@@ -2977,6 +3014,8 @@ def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence
                         import_preview_cache.key(cache_session, _table_profile(cache_session), _table_overrides(cache_session)),
                         parsed, pure_stamp):
                     parsed = None  # The finite cache now owns this one original plan.
+        if rows_read:
+            diagnostics.record("import_rows_read", import_id=import_id, rows_read=rows_read)
         result["automatic"] = not _preview_needs_confirmation(result, request, reference_basis=reference_basis, replacing=bool(replacing),
                                                              reference_choice_conflict=reference_choice_conflict)
         if result["automatic"] and not (replacing or review_of or redo_probe_of) and _words_wait(result):
@@ -3677,6 +3716,7 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
                 result["layout_model_assisted"] = True
             if surface == "v1":
                 import_ready_evidence.remember_preview(import_id, result)
+            _tell_rows_read(import_id, parsed)
             return result
         finally:
             _close_staging(parsed)
@@ -4616,7 +4656,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             # Which numbers are one ledger is read from the whole case, in a transaction of its own
             # that cannot undo the import, before the tracing below and the completion report.
             from .. import account_identity
-            account_identity.read_now(session["case_id"])
+            account_identity.read_now(session["case_id"], tell=False)  # told below, after the tracing
         # The serial re-read path admits no main accounts or trace state.
         if not defer_events:
             # Destinations between main accounts the rule proves are drawn without a

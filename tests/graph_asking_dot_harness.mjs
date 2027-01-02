@@ -778,10 +778,15 @@ test('a canvas whose ledgers wait is drawn again in place once its figures are o
   h.context.onLoad = () => { h.state.lastGraph = { analysis_revision: 'r2', ledgers_unread: null }; h.context.watchGraphAsking(); };
   h.reply({ analysis_revision: 'r2', ledgers_unread: null }); await h.run(10000);
   assert.equal(h.loads.length, 2); assert.deepEqual(h.live(), []);
+  // Broken off, it is started again from the overview: the canvas then says that it waits.
+  h.state.lastGraph.ledgers_unread = 'failed'; h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r2', ledgers_unread: 'failed' }); await h.run(10000); assert.equal(h.loads.length, 2);
+  h.context.onLoad = () => { h.state.lastGraph = { analysis_revision: 'r2', ledgers_unread: null }; h.context.watchGraphAsking(); };
+  h.reply({ analysis_revision: 'r2', ledgers_unread: 'pending' }); await h.run(10000); assert.equal(h.loads.length, 3);
   // Another case is not drawn by the watch of the one before.
   h.state.lastGraph.ledgers_unread = 'pending'; h.context.watchGraphAsking(); h.state.caseId = 3;
   h.reply({ analysis_revision: 'r9', ledgers_unread: null }); await h.run(10000);
-  assert.equal(h.loads.length, 2); assert.deepEqual(h.live(), []);
+  assert.equal(h.loads.length, 3); assert.deepEqual(h.live(), []);
 });
 
 test('the watch is wired to the events that can start or end a question, and the rings to the camera', () => {
