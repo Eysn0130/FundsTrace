@@ -36,7 +36,7 @@ import re
 from collections import Counter, defaultdict
 from datetime import timedelta
 
-from . import (account_keys, balance_chain, db, foreground, ledger_navigation, mirror_cards, mirror_named, mirror_pairs, mirror_same_number, number_proof,
+from . import (account_identity, account_keys, balance_chain, db, foreground, ledger_navigation, mirror_cards, mirror_named, mirror_pairs, mirror_same_number, number_proof,
                reversal_spelling, scoped_flows, table_amount_sign)
 
 RULE = "both_books"
@@ -245,13 +245,14 @@ def _returned(case_id, links, classes, pairs, cards, done):
                 join placed r on r.book=p.book and r.amount=p.amount and r.currency=p.currency and not r.paying and not r.inside
                     and (r.clock>=p.clock or r.clock=date_trunc('day',p.clock)) and r.id not in (select unnest(?::bigint[]))
                 where r.far in ('',a.got,p.book) or r.far not in (select book from held)),
-            -- What the other book paid out meanwhile, to the payer or to nobody the case knows.
+            -- What the other book paid out meanwhile, to the payer or to nobody the case knows; where the return names that
+            -- book, its own row says who was paid, or nobody.
             sent as (select b.payment,b.id,count(distinct o.id) outs from back b join placed o on o.book=b.got and o.amount=b.amount and o.currency=b.currency
                     and o.paying and not o.inside and (o.clock>=b.paid_at or o.clock=date_trunc('day',b.paid_at)) and o.id not in (select unnest(?::bigint[]))
                     and (o.clock<=b.clock+interval {near} second or b.clock=date_trunc('day',b.clock) and o.clock::date<=b.clock::date)
-                    and (o.far in ('',b.book) or o.far not in (select book from held))
+                    and (o.far in ('',b.book) or not b.of_it and o.far not in (select book from held))
                 group by all)
-        select b.payment,epoch(b.clock)-epoch(b.paid_at) later,b.of_it and b.clock<=b.paid_at+interval {RETURNED.days} day or b.clock<date_trunc('day',b.paid_at)+interval 2 day
+        select b.payment,b.id,epoch(b.clock)-epoch(b.paid_at) later,b.of_it and b.clock<=b.paid_at+interval {RETURNED.days} day or b.clock<date_trunc('day',b.paid_at)+interval 2 day
                 -- In the payment's own second, what names somebody else only passes through the book.
                 and (b.number='' and b.far='' or b.far=b.book or date_trunc('second',b.clock)<>date_trunc('second',b.paid_at) or b.clock=date_trunc('day',b.clock)) as soon,coalesce(s.outs,0) outs,
             b.number in (select unnest(?::varchar[])) and not b.of_it and b.far<>b.book as elsewhere,trim(coalesce(f.summary,'')) summary,trim(coalesce(f.trade_no,'')) trade_no
@@ -260,17 +261,37 @@ def _returned(case_id, links, classes, pairs, cards, done):
                         [pair["named"] if pair["at"] else pair["naming"] for pair in pairs.values()],
                         sorted({classes.one_book.get(book, book) for book in links.own}), sorted(done), sorted(done), known, case_id]):
         met[row["payment"]].append(row)
-    found = []
+    found, numbers = [], _own_numbers(case_id, classes, pairs, met, links.known)
     for key, payment in paid.items():
-        number = (payment["trade_no"] or "").strip()
-        number = "" if table_amount_sign.placeholder_number(number) else number
+        number = numbers.get(key)
         # Each that came back in time needs a payment of its own in the other book.
         soon = [row for row in met[payment["id"]] if row["soon"] and not row["elsewhere"]]
         if (pairs[key]["at"] and any(row["outs"] < at for at, row in enumerate(soon, 1))
-                or any(number and (row["trade_no"] == number or number in row["summary"])
+                or any(number and _bears(row, number)
                        or row["later"] <= RETURNED.total_seconds() and _says_returned(row["summary"]) for row in met[payment["id"]])):
             found.append(key)
     return found
+
+
+def _bears(row, number):
+    return row["trade_no"] == number or re.search(rf"(?<![0-9A-Za-z]){re.escape(number)}(?![0-9A-Za-z])", row["summary"]) is not None
+
+
+def _own_numbers(case_id, classes, pairs, met, known):
+    """{pair: the number of its payment} where a later receipt bears it, and it can only be this payment's own: six characters or
+    more, no time of day, account or card, and borne by no posting of the case but the two and that receipt, as a batch, an order or a
+    counter that begins anew would be."""
+    asked = {key: number for key, pair in pairs.items() if len(number := (pair["rows"][0]["trade_no"] or "").strip()) >= 6
+             and mirror_pairs._evident_serial(number) and number not in known and not account_identity._tells_time(number, pair["rows"][0]["clock"])
+             and any(_bears(row, number) for row in met[pair["rows"][0]["id"]])}
+    if not asked:
+        return {}
+    bears = defaultdict(set)
+    for row in db.q_raw("select id,trim(trade_no) number from ledger_key_flows where case_id=? and trim(trade_no) in (select unnest(?::varchar[]))",
+                        [case_id, sorted(set(asked.values()))]):
+        bears[row["number"]].add(classes.rep(row["id"]))
+    return {key: number for key, number in asked.items() if bears[number] <= {*map(classes.rep, key), *(
+        classes.rep(row["id"]) for row in met[pairs[key]["rows"][0]["id"]] if _bears(row, number))}}
 
 
 def _better(case_id, links, classes, pairs, cards, done, partners):
