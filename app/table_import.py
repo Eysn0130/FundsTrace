@@ -5873,6 +5873,7 @@ _ZERO_HOLDS = frozenset(("unknown_status", "missing_direction"))
 @lru_cache(maxsize=1024)
 def _names_money(heading):
     """Whether a heading names an amount that is no balance. It is asked for every row."""
+    # _norm turns 帐 into 账 by reading version; neither word looked for here holds one, so the answer has no version.
     name = _norm(heading)
     return bool(_MONEY_WORD.search(name)) and "余额" not in name
 
