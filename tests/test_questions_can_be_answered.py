@@ -3,7 +3,7 @@ import pytest
 
 from app import source_ledger
 from test_cross_source_support import register
-from test_row_direction_answer import finished, source
+from test_row_direction_answer import source, waited
 
 HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,交易金额,币种,余额,交易流水号,摘要\n"
 A, B = "6217000000001110001", "6217000000002220002"
@@ -50,7 +50,7 @@ def _answer(client, database, case, asked, value):
     started = client.post(f"/api/v1/cases/{case}/imports/{asked['source_id']}/answers", json={"answers": [
         {**{key: asked[key] for key in ("member_path", "source_row", "field")}, "value": value}]})
     assert started.status_code == 200, started.text
-    return finished(client, database, case, started.json()["import_id"])
+    assert waited(database, started.json()["import_id"])["stage"] == "done"
 
 
 def _dots(client, database, case):
@@ -125,7 +125,8 @@ def test_a_row_held_as_a_balance_line_is_listed_and_settled(client, database, ma
         register(client, case, (name, {"held.csv": HELD, "other.csv": OTHER}[name]))
     before = _ways(database, case)
     assert "500.00" not in before
-    [row] = [item for item in _listed(client, case).values() if item["amount"] == "500.00"]
+    items = client.get(f"/api/v1/cases/{case}/row-directions").json()["items"]
+    [row] = [item for item in items if item["amount"] == "500.00"]
     assert row["source_row"] == 2 and row["row_status"]["value"] is None and "counted_as" not in row
     assert {"heading": "摘要", "raw": "结转"} in row["cells"]
     shown = client.get(f"/api/v1/cases/{case}/stats").json()
