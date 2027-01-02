@@ -11010,7 +11010,7 @@ function installCaseWorkspace() {
   return window.FundsCaseWorkspace.create({
     document, context: caseContext, isCurrent: isCurrentCase, autoOpenCreated: true, onState: operationFeedbackChanged,
     readSummary: () => ({ name: state.cases.find(item => item.id === state.caseId)?.name || String(state.caseId || '未选择'),
-      canvasName: state.canvasName || '默认画布', flows: state.stats.flows, funds: state.stats.funds,
+      canvasName: state.canvasName || '默认画布', flows: state.stats.flows, funds: state.stats.funds, certainty: state.stats.certainty,
       accounts: state.stats.accounts || 0, defaultCase: state.caseId === 1 }),
     listCases: refreshManagedCases,
     listCanvases: async context => {

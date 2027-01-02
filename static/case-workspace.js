@@ -10,11 +10,13 @@
     const labels = { new: '创建案件', import: '导入案件包', export: '导出案件包', delete: '确认删除' };
     const count = value => new Intl.NumberFormat('zh-CN').format(value || 0);
     const active = binding => !!binding && options.isCurrent(binding);
+    // While the exports of one book are not compared, each counts.
+    const unsettled = certainty => (certainty?.state ?? 'settled') === 'settled' ? '' : '（待重新核对）';
     const deletionLocked = () => pending?.view === 'delete' && !pending.committed;
     const capture = () => {
       const shown = context; context = { ...options.context() };
-      const waiting = shown && shown.caseId === context.caseId && shown.generation === context.generation ? summary.waiting : null;
-      summary = { ...options.readSummary(), waiting };
+      const same = shown && shown.caseId === context.caseId && shown.generation === context.generation, { waiting, read } = summary;
+      summary = { ...options.readSummary(), ...(same ? { waiting, read } : { waiting: null }) };
     };
     // The same split of confirmed and open payments as the case list shows. The count stands until it is read.
     function readWaiting() {
@@ -22,7 +24,7 @@
       const read = context;
       Promise.resolve(options.caseCertainty(read.caseId)).then(certainty => {
         if (context?.caseId !== read.caseId || context.generation !== read.generation) return;
-        const { confirmed, open } = certainty || {};
+        const { confirmed, open } = summary.read = certainty || {};
         summary.waiting = confirmed && open?.cnt ? { confirmed: confirmed.cnt, open: open.cnt } : null;
         refresh();
       }).catch(() => { /* The count alone stays. */ });
@@ -49,7 +51,7 @@
       $('caseClose').disabled = $('caseCloseFooter').disabled = deletionLocked();
       $('caseContext').textContent = `当前案件：${summary.name || '未选择案件'} · 画布：${summary.canvasName || '默认画布'}`;
       const flows = summary.waiting ? `流水 ${count(summary.waiting.confirmed)} 笔、待认定 ${count(summary.waiting.open)} 笔`
-        : summary.flows == null ? '流水笔数待定' : `流水 ${count(summary.flows)} 笔`;
+        : summary.flows == null ? '流水笔数待定' : `流水 ${count(summary.flows)} 笔${unsettled(summary.read || summary.certainty)}`;
       $('caseCounts').textContent = `${flows} · 账户 ${count(summary.accounts)} 个`;
       $('caseHome').hidden = view !== 'home';
       $('caseHomeFooter').hidden = view !== 'home';
@@ -70,7 +72,7 @@
       $('caseCanvasNameGroup').hidden = !($('caseSaveCanvas').checked && !context?.canvasId);
       $('caseDeleteScope').textContent = `${flows}、导入批次、账户资料与照片、全部画布及追踪记录。`;
       $('caseResult').hidden = phase !== 'done';
-      $('caseResultText').textContent = result ? `「${result.name}」${view === 'new' ? '已创建' : '已导入'}${result.flows != null ? ` · ${count(result.flows)} 笔流水` : ''}` : '';
+      $('caseResultText').textContent = result ? `「${result.name}」${view === 'new' ? '已创建' : '已导入'}${result.flows != null ? ` · ${count(result.flows)} 笔流水${unsettled(result.certainty)}` : ''}` : '';
       $('caseOpenResult').hidden = !result || phase !== 'done';
       $('caseFeedback').textContent = feedback;
       $('caseError').textContent = error;
@@ -154,10 +156,10 @@
           }
           job.mutationSent = true;
           refresh();
-          const flowsBefore = summary.flows;
+          const flowsBefore = summary.flows, note = unsettled(summary.read || summary.certainty);
           await options.deleteCase(job.context.caseId);
           job.committed = true;
-          phase = 'done'; feedback = `案件已删除${flowsBefore == null ? '' : ` · ${count(flowsBefore)} 笔流水`}`;
+          phase = 'done'; feedback = `案件已删除${flowsBefore == null ? '' : ` · ${count(flowsBefore)} 笔流水${note}`}`;
           try { await options.listCases(); } catch (_) { refreshError = '案件列表刷新失败'; feedback += '。案件列表刷新失败，请重新打开软件后核对。'; }
           if (active(job.context)) await options.openCase(1, job.context, { discardApproved: true });
         } else if (job.view === 'new' || job.view === 'import') {
@@ -171,7 +173,7 @@
           if (job.view === 'import') {
             const imported = result;
             Promise.resolve(options.caseStats(imported.id)).then(stats => {
-              if (result === imported) { imported.flows = stats.flows; refresh(); }
+              if (result === imported) { imported.flows = stats.flows; imported.certainty = stats.certainty; refresh(); }
             }).catch(() => { /* The opened case shows it. */ });
           }
           phase = 'done'; feedback = '打开案件后开始工作。当前编辑内容继续保留。';

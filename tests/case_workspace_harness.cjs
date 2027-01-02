@@ -239,6 +239,25 @@ test('the window counts confirmed and open payments apart, as the case list does
   assert.doesNotMatch(h.element('caseCounts').textContent, /待认定/);
 });
 
+test('the case dialogs say where a count stands before copied books are compared', async () => {
+  for (const state of ['pending', 'failed']) {
+    const unsettled = { state, confirmed: null, open: null }, h = harness();
+    h.io('summary', () => ({ ...h.summary, certainty: unsettled })); h.io('certainty', () => new Promise(() => {}));
+    await h.open(); assert.match(h.element('caseCounts').textContent, /^流水 123 笔（待重新核对） · /);
+    await h.view('delete'); assert.match(h.element('caseDeleteScope').textContent, /^流水 123 笔（待重新核对）、/);
+  }
+  const unsettled = { state: 'pending', confirmed: null, open: null }, settled = { state: 'settled', confirmed: { cnt: 123 }, open: { cnt: 0 } };
+  for (const [certainty, shown] of [[unsettled, /^流水 123 笔（待重新核对） · /], [settled, /^流水 123 笔 · /]]) {
+    const h = harness(); h.io('certainty', () => Promise.resolve(certainty)); await h.open();
+    assert.match(h.element('caseCounts').textContent, shown);
+  }
+  for (const [certainty, shown] of [[unsettled, /· 9 笔流水（待重新核对）$/], [undefined, /· 9 笔流水$/]]) {
+    const h = harness(); h.io('stats', () => Promise.resolve({ flows: 9, certainty }));
+    await h.open(); await h.view('import'); await h.choose(file('synthetic.fundcase')); await h.submit();
+    assert.match(h.element('caseResultText').textContent, shown);
+  }
+});
+
 test('a package without originals says how its original rows open again', async () => {
   for (const view of ['import', 'export']) {
     const h = harness(); await h.open(); await h.view(view);
