@@ -21903,7 +21903,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     or doubtful_block or endpoint_note_columns or endpoint_notes or feedback_header_names or figure_columns or first_tiers
                     or fixed_layout or foreign_flags or included or initial_tier or kept_readings or late_own_yields
                     or letters_turned or lost_states or manual_mapping_evidence or movement_units or named_only or orphans or own_account
-                    or own_fills or payer_table_conflict or pending_leaf or pinyin_doubts or pinyin_file or posting_evidence or preamble_withhold
+                    or own_fills or payer_table_conflict or pending_leaf or pinyin_doubts or pinyin_file or posting_selection or preamble_withhold
                     or precision_candidates or recheck_enabled or region_error or report_flags or sections or sign_card or sign_contracts
                     or sign_off or sign_receipt or stated_days or stated_headers or statement_own or text_columns or tier_binding
                     or tiers or titles or totals_apart or transaction_status_policy or two_ended or unit_boundaries or unit_issue or unit_rows
@@ -21965,6 +21965,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     plan["rows"].append(result)
                     sheet_transactions.add(index)
                     member_count += 1
+                    if posting_evidence is not None:  # What the bank's own columns say of the posting: an accepted row is a payment.
+                        posting_evidence.observe(sheet["path"], document["header_rows"][-1], headers, row, index, line=PAYMENT, typed={})
                     continue
             if fixed_layout:
                 row = _without_stored_results(row, candidates)
