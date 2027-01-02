@@ -143,6 +143,8 @@ def test_final_binding_failure_closes_spill_and_retains_archive_error(database, 
 
 
 def test_public_commit_and_replay_match_eager_binding(client, database, make_case, monkeypatch, tmp_path):
+    # Loading this part takes one uuid, once per process: in the first run it would shift every later id by one.
+    from app.services.decisions import trace_route  # noqa: F401
     original_parse = table_import.parse
     selected_members = members("nested")
     results, revisions = [], []
