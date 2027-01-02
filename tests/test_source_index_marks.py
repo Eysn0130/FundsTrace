@@ -75,7 +75,8 @@ CHANGES = {
 def test_a_change_nothing_refreshed_is_rebuilt_for_that_case_alone(client, database, imported, reopen, change):
     cid, _other = imported
     database.x(CHANGES[change], [cid])
-    assert reopen() == [cid]
+    # The event decisions rest on the reading profile too: its change has them derived again, and the index with them.
+    assert reopen() == [cid] * (2 if change == "source-read-by-another-profile" else 1)
     current = projection(database)
     assert current == rebuilt(database)
     assert not any("SYN-STALE" in json.dumps(item, default=str) for item in current["source_ledger_index"])

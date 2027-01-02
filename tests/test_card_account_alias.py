@@ -53,9 +53,9 @@ def test_the_same_name_without_the_card_column_waits_with_a_dot(client, make_cas
     assert _case(client, make_case, _payee(card=False), payee_first) == (2, [(ZHANG, CARD, 1), (ZHANG, LI, 1)], 1)
 
 
-def test_another_name_without_the_card_column_is_two_payments(client, make_case):
-    # Two payments have two numbers: rows of one number would be asked about.
-    assert _case(client, make_case, _payee(card=False, name="王五", serial="SYN-PAY-003")) == (2, [(ZHANG, CARD, 1), (ZHANG, LI, 1)], 0)
+def test_another_name_without_the_card_column_counts_twice_and_waits_with_a_dot(client, make_case):
+    """The one pair two books have within seconds is asked, whatever name and number they write (PR 973)."""
+    assert _case(client, make_case, _payee(card=False, name="王五", serial="SYN-PAY-003")) == (2, [(ZHANG, CARD, 1), (ZHANG, LI, 1)], 1)
 
 
 def test_a_card_a_source_ties_to_two_accounts_ties_it_to_neither(client, make_case):

@@ -201,12 +201,15 @@ def test_a_stated_own_identifier_never_waives_the_other_roles(client, database, 
         files = [("second.csv", parts[1]), ("first.csv", parts[0])]
     case = make_case()
     receipts = [_load(client, case, *file) for file in files]
-    n = 2 * len(changes)
-    assert sum(r["ok"] for r in receipts) == n
-    assert all((r["rows_dup"], r["table_summary"]["unresolved"]) == (0, 0) for r in receipts)
-    _check(client, case, n, [1] * n)
+    # Whose statement printed a row is no second payment where both write one payer and one payee (ca3eadf72): the own bank
+    # alone, and the own card of two files. Two own cards in one file count twice and are asked (ruling of 2026-12-25).
+    once = [list(change) in ([["本方开户银行"]] if carrier == "same" else [["本方开户银行"], ["本方卡号"]]) for change in changes]
+    n = 2 * len(changes) - sum(once)
+    assert (sum(r["ok"] for r in receipts), sum(r["rows_dup"] for r in receipts)) == (n, sum(once))
+    assert all(r["table_summary"]["unresolved"] == 0 for r in receipts)
+    _check(client, case, n, [1] * (n - sum(once)) + [2] * sum(once))
     assert [r["n"] for r in database.q_raw("""select count(*) n from effective_flows where case_id=?
-            group by trade_time order by trade_time""", [case])] == [2] * len(changes)
+            group by trade_time order by trade_time""", [case])] == [2 - one for one in once]
 
 
 def test_an_empty_role_neither_contradicts_nor_connects_cards(client, database, make_case):
@@ -233,9 +236,10 @@ def test_first_own_card_and_mixed_ledger_projection(client, database, make_case,
     card_case = make_case("card")
     for i, bank in enumerate([BANK, ANOTHER]):
         _load(client, card_case, f"card{i}.csv", _file(["本方开户银行", "本方卡号"], [bank, PAYER]))
-    _check(client, card_case, 2, [1, 1])
+    # Whose statement printed the row is no second payment where both write one payer and one payee (ca3eadf72).
+    _check(client, card_case, 1, [2])
     case = make_case("mixed")
-    data = [_file(["本方开户银行"], [BANK]), _file(["本方开户银行", "本方账号", "收付标志"], [ANOTHER, "SYN-PAY-A", "付"])]
+    data = [_file(["发卡行"], [BANK]), _file(["发卡行", "本方账号", "收付标志"], [ANOTHER, "SYN-PAY-A", "付"])]
     receipts = [_load(client, case, f"{i}.csv", raw) for i, raw in enumerate(data[::-1] if reverse else data)]
     _check(client, case, 2, [1, 1])
     # Simulate only the obsolete derived state. The current originals, source
@@ -274,7 +278,7 @@ def test_ordinary_remarks_keep_the_payment_and_both_originals(client, database, 
 
 def test_a_previous_owned_instruction_is_reread_and_can_be_returned(client, database, make_case, monkeypatch):
     case = make_case()
-    raw = _file(["本方开户银行", "本方账号", "收付标志"], [BANK, "SYN-PAY-A", "付"], [ANOTHER, "SYN-PAY-A", "付"])
+    raw = _file(["发卡行", "本方账号", "收付标志"], [BANK, "SYN-PAY-A", "付"], [ANOTHER, "SYN-PAY-A", "付"])
     # Stand in for v27's omission of own-account instructions. Run the
     # normal import, writing its actual prior version, operations and receipt.
     old = "posting-identity-v27+unmapped-source-reference-v5"

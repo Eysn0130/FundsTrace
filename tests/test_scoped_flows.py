@@ -191,8 +191,8 @@ def test_an_account_holding_most_of_the_case_is_read_from_the_whole_case(make_ca
             "select * from effective_flows where case_id=? and self_account=?", [case_id, account])
 
 
-KNOWN = {"account_partials", "account_spellings", "batches", "card_accounts", "case_reversals", "counterparty_copies", "flow_source_cards", "flow_sources", "flows",
-         "import_members", "import_records", "import_source_operations", "import_sources", "ledger_identities",
+KNOWN = {"account_partials", "account_spellings", "assumed_currencies", "batches", "card_accounts", "case_reversals", "counterparty_copies", "flow_source_cards", "flow_sources", "flows",
+         "import_members", "import_records", "import_source_operations", "import_sources", "ledger_identities", "lent_currencies",
          "ledger_identity_state", "ledger_leg_folds", "mirror_card_aliases", "mirror_card_ends", "resolution_entities", "resolution_state",
          "resolved_endpoints", "source_ledger_index"}
 

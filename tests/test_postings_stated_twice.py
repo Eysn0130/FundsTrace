@@ -110,8 +110,8 @@ def test_what_two_sheets_of_a_workbook_state_each_counts(client, make_case):
 
 
 @pytest.mark.parametrize("change,expected", [
-    # A masked name hides the characters it does not write.
-    ({"对方账号": "", "对方户名": "合*"}, (3, 0)), ({"对方账号": "", "对方户名": "丙*"}, (6, 0)),
+    # A masked name hides the characters it does not write. Two parties named apart count twice and are asked (5988567ce).
+    ({"对方账号": "", "对方户名": "合*"}, (3, 0)), ({"对方账号": "", "对方户名": "丙*"}, (6, 3)),
     # Leading zeros a kind of file drops neither tell two numbers apart nor prove them one.
     ({"交易流水号": "00077", "交易后余额": ""}, (6, 3)),
 ])

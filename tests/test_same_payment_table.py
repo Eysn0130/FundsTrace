@@ -91,7 +91,7 @@ TABLE = {
     "4 a balance that never moves": ([[PAY, but(NEXT, balance="900.00")], [unnumbered(PAY)]], 3, 1),
     "4 one number beside two payments": ([[but(PAY, number="9"), OTHER_9],
                                           [but(PAY, number="1"), row("11:00:00", "7.00", "893.00", "2")]], 4, 2),
-    "4 between three files": ([[unnumbered(PAY)], [but(PAY, number="", **NAMELESS)], [but(PAY, number="", **STRANGER)]], 2, 0),
+    "4 between three files": ([[unnumbered(PAY)], [but(PAY, number="", **NAMELESS)], [but(PAY, number="", **STRANGER)]], 2, 1),
     "4 a repeated number between three files": ([[but(PAY, number="9"), OTHER_9], [but(PAY, number="1")], [but(PAY, number="2")]], 4, 3),
     "4 a repeated number and a blank": ([[but(PAY, number="9"), OTHER_9], [unnumbered(PAY)], [but(PAY, number="2")]], 3, 1),
     "4 a number column one file leaves blank": ([[but(PAY, number="", paid="1")], [unnumbered(PAY)]], 1, 0),
@@ -110,9 +110,11 @@ TABLE = {
     "6 alike without a balance, the day alone": ([dated(BARE, BARE)], 2, 1),
     "7 nothing written differs": ([[BARE], [BARE]], 1, 0, 2, 1),
     "7 the day alone, returned within it": ([dated(unnumbered(PAY)), dated(*map(unnumbered, (BACK, PAY, NEXT)))], 3, 0, 4, 1),
-    "7 a masked name": ([[but(BARE, other=("", name))] for name in ("合*", "合成乙", "合某丙")], 2, 0, 3, 2),
+    # A print that names nobody, or masks the name, speaks neither for nor against the two named parties: they stay asked about
+    # (ruling of 2026-12-30, 5988567ce).
+    "7 a masked name": ([[but(BARE, other=("", name))] for name in ("合*", "合成乙", "合某丙")], 2, 1, 3, 3),
     "7 the fuller file": ([[BARE, BARE], [BARE]], 2, 1, 3, 3),
-    "7 between three files": ([[BARE], [but(BARE, **NAMELESS)], [but(BARE, **STRANGER)]], 2, 0, 3, 2),
+    "7 between three files": ([[BARE], [but(BARE, **NAMELESS)], [but(BARE, **STRANGER)]], 2, 1, 3, 3),
     "9 two summaries": ([[but(BARE, note="货款")], [but(BARE, note="转账")]], 2, 1),
     "9 between three files": ([[but(BARE, note="货款")], [BARE], [but(BARE, note="转账")]], 2, 1, 3, 3),
     "9 a shorter summary": ([[but(BARE, note=note)] for note in ("货款", "货款；二", "货款；三")], 2, 1, 3, 3),

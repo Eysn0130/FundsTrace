@@ -2330,6 +2330,9 @@ def test_serial_replacement_projects_final_events_inside_transaction(
         return summary
 
     def project(case_id, **kwargs):
+        if kwargs.get("ledgers_read"):
+            # The comparison of books in the background, started by an earlier import, is no part of the upgrade.
+            return rebuild(case_id, **kwargs)
         projections.append((case_id, kwargs, database.q_raw(
             "select count(*) n from batches where case_id=?", [cid])[0]["n"]))
         result = rebuild(case_id, **kwargs)

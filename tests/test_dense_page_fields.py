@@ -172,9 +172,10 @@ def test_a_same_transfer_decision_moves_every_surface_together(client, make_case
         assert stats["undecided_groups"] == counted["undecided_groups"] == run["undecided_groups"]
         return stats["flows"], stats["amount_totals"][0]["amount"], stats["undecided_groups"], flows["total"]
 
-    assert read() == (4, "76.82", [{"currency": "CNY", "count": 1}], 4)
+    # The two postings of 1.00 in the second before are asked too: a payment and a receipt of two books within seconds (PR 973).
+    assert read() == (4, "76.82", [{"currency": "CNY", "count": 2}], 4)
     confirm_local_pair(client, cid, [row["id"] for row in observed])
-    assert read() == (3, "39.41", [], 4)
+    assert read() == (3, "39.41", [{"currency": "CNY", "count": 1}], 4)
 
 
 def test_an_account_without_transactions_ranks_as_zero_and_not_as_unknown(client, database, make_case, flow_row):
