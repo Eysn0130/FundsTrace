@@ -74,6 +74,78 @@ def test_a_pair_of_lending_codes_is_money_out_and_in():
     assert "DFJE" not in fields(INITIALS.replace("YE", "DFJE"))
 
 
+CODES = "JYSJ,BFZH,DFZH,DFHM,{},YE,BZ"
+
+
+def sided(heading, zero):
+    """Payments with money in and money out in columns of their own, and their headings as read."""
+    rows = [[row[0], OWN, row[3], row[4], *([f"{amount}.00", zero] if way == "进" else [zero, f"{amount}.00"]), row[7], "CNY"]
+            for row, (way, amount, held) in zip(ROWS, MOVES)]
+    return read_as(heading, rows)
+
+
+def read_as(heading, rows):
+    lines = [heading.split(","), *rows]
+    with table_structure_reading.reading(True):
+        found = table_import._candidates(lines[0], table_import.VOUCHER_REFERENCE_PROFILE, region_rows=(lines, 1))
+    return {lines[0][item["index"]]: field for field, items in found.items() for item in items if "index" in item}
+
+
+@pytest.mark.parametrize("zero", ["0.00", ""])
+def test_money_in_and_out_are_read_together_or_not_at_all(zero):
+    read = sided(CODES.format("SRJE,ZCJE"), zero)
+    assert (read["SRJE"], read["ZCJE"]) == ("income_amt", "expense_amt")
+    for pair in ("ZRJE,ZCJE", "SRJE,FKJE", "zhuanrujine,zhichujine", "shourujine,fukuanjine", "ZRJE,zhichujine"):
+        read = sided(CODES.format(pair), zero)
+        assert not {"income_amt", "expense_amt"} & set(read.values()), pair
+    # A third column of money that is not read may hold payments of its own.
+    rows = [[row[0], OWN, row[3], row[4], "0.00", f"{amount}.00", "0.00", "CNY"] for row, (_, amount, _) in zip(ROWS, MOVES)]
+    assert not {"income_amt", "expense_amt"} & set(read_as("JYSJ,BFZH,DFZH,DFHM,SRJE,ZCJE,ZRJE,BZ", rows).values())
+
+
+def dated(heading, *first):
+    return read_as(heading, [[*(text.format(day) for text in first), *row[1:]] for day, row in enumerate(ROWS, 1)])
+
+
+def test_an_end_date_is_no_day_of_a_payment():
+    for first in ("2026-12-31", "2026-03-0{}"):
+        assert "trade_time" not in dated("KSRQ,JZRQ," + INITIALS[5:], "2026-01-01", first).values()
+    assert dated("JYSJ,JZRQ," + INITIALS[5:], "2026-03-0{} 08:07:11", "2026-12-31").get("JZRQ") is None
+
+
+@pytest.mark.parametrize("clock", ["08:07:1{}", "8:07", "08071{}", "??"])
+def test_a_day_is_never_read_without_its_clock(clock):
+    assert "JYRQ" in dated("JYRQ,LSBH," + INITIALS[5:], "2026-03-0{}", "A{}")
+    read, chinese = dated("JYRQ,JYSJ," + INITIALS[5:], "2026-03-0{}", clock), dated("交易日期,交易时间," + INITIALS[5:], "2026-03-0{}", clock)
+    assert ("JYRQ" in read) == ("JYSJ" in read) == (clock != "??")
+    if clock != "??":
+        assert (read["JYRQ"], read["JYSJ"]) == (chinese["交易日期"], chinese["交易时间"])
+    assert "JYRQ" not in dated("JYRQ,JZSJ," + INITIALS[5:], "2026-03-0{}", "08:07:1{}")
+
+
+def test_the_day_and_its_clock_make_the_time_of_the_payment(client, make_case):
+    times = []
+    for heading in ("交易日期,交易时间" + CHINESE[4:], "JYRQ,JYSJ" + INITIALS[4:], "jiaoyiriqi,jiaoyishijian" + WHOLE[13:]):
+        cid = make_case(heading)
+        rows = [[*row[0].split(" "), *row[1:]] for row in ROWS]
+        raw = "\n".join([heading, *map(",".join, rows)]).encode() + b"\n"
+        assert complete(client, cid, preview(client, cid, raw))["stage"] == "done"
+        times.append(sorted(row["trade_time"] for row in client.get(f"/api/v1/cases/{cid}/flows").json()["items"]))
+    assert times[0] == times[1] == times[2] == [row[0] for row in ROWS]
+
+
+def test_a_number_that_is_no_card_is_not_read_under_kh():
+    beside = INITIALS.replace("DFZH", "DFKH")
+    assert fields(beside, c3="6222000000001007")["DFKH"] == "counter_account"
+    for number in ("102100000123", "1000200030", "6222000000001009"):
+        assert "DFKH" not in fields(beside, c3=number)
+        assert "KH" not in fields(INITIALS.replace("BFZH", "KH"), c1=number)
+        assert "BFKH" not in fields(INITIALS.replace("BFZH", "BFKH"), c1=number)
+    assert "KH" not in fields(INITIALS.replace("BFZH", "KH"), c1="")
+    # 对方支行 with the bank's own number of twelve digits.
+    assert "DFZH" not in fields(INITIALS, c3="102100000123")
+
+
 def test_english_headings_and_earlier_readings_stay_as_they_are():
     assert "counter_account" not in fields("Date,Account,Name,Ref,Payee,Type,Amount,Balance,Currency,No,Memo").values()
     with table_structure_reading.reading(38):

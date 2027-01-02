@@ -47,7 +47,7 @@ from . import pdf_ledger, pdf_tables
 from . import identity_complement, table_pinyin_headings, table_unseen_headings
 from . import printed_figures
 from .account_keys import (
-    CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, masked as _masked_number, spelling_key as _spelling_key,
+    CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, luhn as _luhn, masked as _masked_number, spelling_key as _spelling_key,
 )
 from . import same_ledger_repeat
 
@@ -3490,7 +3490,7 @@ def _spelled_out(headers, region_rows):
     plain = {"factor": Decimal(1), "unit": "元/默认基础单位"}
     meant = table_pinyin_headings.translate(
         names, cells, lambda cell: _time(cell) is not None, lambda cell: _money(cell, plain)[0] is not None,
-        _names_currency, lambda cell: _no_entry(_text(cell)))
+        _names_currency, lambda cell: _no_entry(_text(cell)), _luhn)
     return [meant.get(index, header) for index, header in enumerate(headers)] if meant else headers
 
 
