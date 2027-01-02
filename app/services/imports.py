@@ -1758,6 +1758,12 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), retaine
     if plan is not None and plan["profile"] in _PDF_PROFILES:
         return
     store = plan.get("_plan_store") if plan is not None else None
+    # The preview compared these rows with one another and with an empty case. Where the plan is proven to be the same and
+    # the case is still empty, the same comparison would say the same.
+    met_nothing = False
+    if commit and store is not None and store.met_nothing and not (excluded_sources or retained_holds or retained_reasons or reviewed):
+        from .import_posting_overlap import anything_booked
+        met_nothing = not anything_booked(case_id) and import_preview_cache.unchanged(parsed)
     with store.working_maps() if store is not None and case_id is not None else nullcontext():
         matched = _bind_table_plan_history(case_id, parsed, source=source, excluded_sources=excluded_sources, reviewed=reviewed)
         if (case_id is not None and plan is not None
@@ -1767,12 +1773,16 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), retaine
             if preview_changes is not None and not plan.get(_HISTORY_ADMISSION):
                 preview_changes.enter_context(store.preview_holds(plan, stats))
             fresh = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit,
-                                                     excluded=excluded_sources, check_repeat_v2=check_repeat_v2)
+                                                     excluded=excluded_sources, check_repeat_v2=check_repeat_v2,
+                                                     met_nothing=met_nothing)
+            nothing = isinstance(fresh, import_posting_overlap.NothingMet) and not fresh.booked
+            met = fresh
             if answered := import_posting_overlap.answered_otherwise(case_id, plan, rows, excluded_sources) - fresh:
                 fresh = fresh | answered
                 plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(dict.fromkeys(answered, import_posting_overlap.ANSWERED_REASON))
             plan.pop(import_posting_overlap.BALANCED_HERE, None)
-            if balanced := import_posting_overlap.balanced_otherwise(case_id, plan, rows, excluded_sources, fresh | set(retained_holds)):
+            if not met_nothing and (balanced := import_posting_overlap.balanced_otherwise(
+                    case_id, plan, rows, excluded_sources, fresh | set(retained_holds), met)):
                 fresh = fresh | set(balanced)
                 plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(balanced)
             if commit:
@@ -1781,6 +1791,8 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), retaine
                 # (item 2). Only the commit reads it; a preview's plan stays as
                 # the preview cache stamped it.
                 plan[import_posting_overlap.FRESH_HOLD] = sorted(fresh)
+            elif store is not None:
+                store.met_nothing = nothing and met.edits == store.edits and not fresh and not plan.get(import_posting_overlap.BALANCED_HERE)
             holds = fresh | set(retained_holds)
             reasons = {number: code for number, code in (retained_reasons or {}).items() if number in holds - fresh}
             if reasons:    # Held by the preview alone: for the reason it showed.
