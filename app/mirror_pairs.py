@@ -173,7 +173,8 @@ from .table_import import _ISO_CURRENCIES
 # around them (mirror_whole_stretch).
 # v100: a question of two rows that do not name each other's book says so, and those alike of two books stand on one card
 # (mirror_couple_card).
-POLICY = "ledger-mirror-pairs-v100"
+# v101: a receipt in the payment's own book, delivered under a second name, no longer makes its number another book's (number_proof._whose).
+POLICY = "ledger-mirror-pairs-v101"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
