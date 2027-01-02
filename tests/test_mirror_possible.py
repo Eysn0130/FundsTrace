@@ -25,7 +25,7 @@ def test_what_is_not_asked_is_listed_and_can_be_joined_and_taken_back(client, ma
     """Three pairs twenty to fifty seconds apart, each row with a number nobody knows."""
     one, two = _strangers(20, 35, 50)
     # Three days with one pair of numbers would be a relation, which is asked about: the last payment writes another.
-    one[-2] = {**one[-2], **{key: X[:-1] + "9" for key, value in one[-2].items() if value == X}}
+    one[-2] = [X[:-1] + "9" if value == X else value for value in one[-2]]
     cid = _case(client, make_case, one, two)
     found, counted = _list(client, cid), _counted(cid)
     [couple] = found["items"]

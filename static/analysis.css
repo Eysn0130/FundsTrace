@@ -263,6 +263,8 @@ body.analysis-workspace { height: 100dvh; background: var(--surface-raised); }
 .possible-list { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .possible-couple + .possible-couple { margin-block-start: 16px; }
 .possible-couple h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.possible-couple .hint { color: var(--muted); font-weight: 400; }
+.possible-couple h3 > .hint { margin-inline-start: 8px; }
 .possible-couple ul { margin: 0; padding: 0; list-style: none; border-block-start: 1px solid var(--border); }
 .possible-couple li { border-block-end: 1px solid var(--border); }
 .possible-pair { display: grid; grid-template-columns: auto minmax(110px, auto) minmax(0, 1fr); gap: 4px 12px; align-items: start; padding: 7px 4px; cursor: pointer; font-size: 13px; }
