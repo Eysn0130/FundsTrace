@@ -5,7 +5,8 @@ number nothing in the case explains and enough speaks for the two: ``DAYS`` days
 side's rows have a counterpart, the other holder's name beside a number, or one bank number on both rows. Of such a couple nothing
 stays silent that fits by amount, side and time (``WITHIN``, or the day where a row has no clock), unless one of the rows names
 somebody else. Of two books without a relation, two pairs of which each row is all the other may be, within a minute (``ALONE``),
-make one; a single such pair waits where the clocks stand ``AT_ONCE``. Nothing is folded for any of it, however well it fits: money
+make one; a single such pair waits where the clocks stand ``AT_ONCE``. Where neither row names the other book or its holder, nor
+the two bear one bank number, none of it holds beyond ``LIMITS``: there chance alone brings as many together. Nothing is folded for any of it, however well it fits: money
 sent on through two further accounts of the same people at the same second reads just the same.
 """
 from __future__ import annotations
@@ -13,12 +14,18 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from datetime import timedelta
 
-from . import account_keys, counterparty, db, mirror_cards, mirror_pairs, mirror_unequal
+from . import account_keys, counterparty, db, foreground, mirror_cards, mirror_pairs, mirror_unequal
 
 DAYS, AMOUNTS, FIT = 3, 3, (8, 10)
 WITHIN = timedelta(minutes=10)
 # Seconds. Of single pairs further apart than AT_ONCE three in four only happen to look alike (real case, 2026-12-30).
 ALONE, AT_ONCE = 60, 3
+# How far apart two rows may stand, in seconds, of which neither names the other book, by a number or its holder's name, nor the
+# two bear one bank number: where neither writes a number, where one does, and where both do. Beyond it they are as many as chance
+# alone brings together (measured on a real case, 2027-01-02).
+LIMITS = 120, 10, 0
+# Pairs looked at together, where only a few words of each row are read.
+_PART = 50_000
 _NEAR = int(mirror_pairs.TOLERANCE.total_seconds()) + 59
 _WIDE = int(WITHIN.total_seconds()) + 59
 
@@ -58,7 +65,7 @@ def _named(case_id, links, proved):
 
 def _relations(case_id, links):
     """The couples whose rows, each side writing one unknown number for the other or one side nobody, fit too often to be left
-    unasked, though neither names the other."""
+    unasked, though neither names the other: {the couple: {(book, the number its rows write for the other)}}."""
     found = db.q_raw(f"""with {mirror_cards._MOVES},{_SAID}, met as materialized ({_met(_NEAR, "p.number<>'' or r.number<>''")}),
         sided as (select paid<got forward,least(paid,got) one,greatest(paid,got) two,payer,payee,amount,clock,
                 case when paid<got then to_number else from_number end one_writes,case when paid<got then from_number else to_number end two_writes
@@ -78,11 +85,13 @@ def _relations(case_id, links):
         for number, book in ((row["one_writes"], row["two"]), (row["two_writes"], row["one"])):
             if number:
                 meets[number].add(book)
-    return {(row["one"], row["two"]) for row in found if all(len(meets[number]) == 1 for number in (row["one_writes"], row["two_writes"]) if number)}
+    return {(row["one"], row["two"]): {(row["one"], row["one_writes"] or ""), (row["two"], row["two_writes"] or "")}
+            for row in found if all(len(meets[number]) == 1 for number in (row["one_writes"], row["two_writes"]) if number)}
 
 
-def _rows_that_fit(case_id, links, classes, settled, related, told, proved):
-    """[(what the two books are to each other, payment row, receipt row)] of opposite rows nothing written on them speaks against."""
+def _rows_that_fit(case_id, links, classes, settled, related, told, proved, by_chance):
+    """[(what the two books are to each other, payment row, receipt row)] of opposite rows nothing written on them speaks against,
+    less those that stand no nearer than chance brings such rows (``by_chance``)."""
     from . import event_resolution
     columns = lambda pairs: [[one for one, _ in pairs], [two for _, two in pairs]]
     couples = db.q_raw(f"""with {mirror_cards._MOVES},{_SAID}, related as (select unnest(?::varchar[]) one,unnest(?::varchar[]) two),
@@ -98,7 +107,23 @@ def _rows_that_fit(case_id, links, classes, settled, related, told, proved):
             from (select * from near union all select * from wide union all select * from days)
             group by payer,payee,paid,got order by all""",
                        [*_asked_of(case_id, links), *columns(sorted(related))])
-    couples = [one for one in couples if settled.isdisjoint((one["payer"], one["payee"]))]
+    # Almost every row of a large case may meet some other so: only a few words are read of each before chance is left out.
+    said = {}
+    for part in foreground.steps(range(0, len(couples), _PART)):
+        ids = {one[side] for one in couples[part:part + _PART] for side in ("payer", "payee")} - said.keys() - settled
+        said.update((row["id"], (row["name"], row["trade_no"])) for row in db.q_raw("""select id,trim(trade_no) trade_no,
+                case when self_account=payer_account then payee_name else payer_name end as name from ledger_key_flows
+            where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted(ids)]))
+    kept = []
+    for one in couples:
+        if one["payer"] not in said or one["payee"] not in said or one["payer"] in settled or one["payee"] in settled:
+            continue
+        (to_name, number), (from_name, other) = said[one["payer"]], said[one["payee"]]
+        serial = number == other and mirror_pairs._evident_serial(number) is not None
+        # One account on both rows cannot be each side's other party: it is a third's, through whom both were paid.
+        if serial or not (one["to_number"] and one["to_number"] == one["from_number"]) and not by_chance({**one, "seconds": one["gap"]}, to_name, from_name, serial):
+            kept.append(one)
+    couples = kept
     if not couples:
         return []
     ids = sorted({one[side] for one in couples for side in ("payer", "payee")})
@@ -149,6 +174,8 @@ def _rows_that_fit(case_id, links, classes, settled, related, told, proved):
         if frozenset((payer["id"], payee["id"])) not in told:
             answered |= {(one[other], one[book]) for number, book, other in sides if one[number] and proved.get(one[number]) == one[book] and one["gap"] <= _NEAR}
             books.union(payer["id"], payee["id"])
+        if by_chance(one, payer["payee_name"], payee["payer_name"], serial):
+            continue  # Only the originals tell that one of them states no time.
         fitting.append(({**one, "serial": serial, "books": (min(one["paid"], one["got"]), max(one["paid"], one["got"]))}, payer, payee))
     return fitting
 
@@ -170,8 +197,18 @@ def read(case_id, links, classes, settled, asked, apart=frozenset(), proved={}):
         if book not in holders:
             holders[book] = {mirror_cards._unmarked(one) for one in mirror_cards._holders(links.holders(book))}
         return bool(name) and mirror_cards._unmarked(name) in holders[book]
-    related = _named(case_id, links, proved) | _relations(case_id, links)
-    fitting = _rows_that_fit(case_id, links, classes, settled, related, apart, proved)
+    regular = _relations(case_id, links)
+    related = _named(case_id, links, proved) | regular.keys()
+
+    def by_chance(one, to_name, from_name, serial):
+        """Whether two rows that name nobody the case knows stand further apart than such rows do but by chance (LIMITS)."""
+        if (one["to_named"] or one["from_named"] or serial or any(one[number] and proved.get(one[number]) == one[book] for number, book in (
+                    ("to_number", "got"), ("from_number", "paid"))) or called(to_name, one["got"]) or called(from_name, one["paid"])
+                or {(one["paid"], one["to_number"] or ""), (one["got"], one["from_number"] or "")} <= regular.get(
+                    (min(one["paid"], one["got"]), max(one["paid"], one["got"])), set())):
+            return False
+        return int(one["seconds"]) > LIMITS[bool(one["to_number"]) + bool(one["from_number"])]
+    fitting = _rows_that_fit(case_id, links, classes, settled, related, apart, proved, by_chance)
     more = set()
     for one, payer, payee in fitting:
         if one["serial"] or called(payer["payee_name"], one["got"]) or called(payee["payer_name"], one["paid"]):
@@ -192,7 +229,7 @@ def read(case_id, links, classes, settled, asked, apart=frozenset(), proved={}):
     if more - related:
         # What is further off between these is read only now.
         related |= more
-        fitting = _rows_that_fit(case_id, links, classes, settled, related, apart, proved)
+        fitting = _rows_that_fit(case_id, links, classes, settled, related, apart, proved, by_chance)
     alone = {(one["payer"], one["payee"]) for one in _alone(fitting, related) if one["seconds"] <= AT_ONCE}
     pairs, waiting = [], set(asked)
     classes.neither |= {frozenset((payer["id"], payee["id"])) for one, payer, payee in fitting if not one["to_named"] and not one["from_named"]}

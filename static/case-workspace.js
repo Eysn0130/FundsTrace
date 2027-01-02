@@ -11,7 +11,22 @@
     const count = value => new Intl.NumberFormat('zh-CN').format(value || 0);
     const active = binding => !!binding && options.isCurrent(binding);
     const deletionLocked = () => pending?.view === 'delete' && !pending.committed;
-    const capture = () => { context = { ...options.context() }; summary = { ...options.readSummary() }; };
+    const capture = () => {
+      const shown = context; context = { ...options.context() };
+      const waiting = shown && shown.caseId === context.caseId && shown.generation === context.generation ? summary.waiting : null;
+      summary = { ...options.readSummary(), waiting };
+    };
+    // The same split of confirmed and open payments as the case list shows. The count stands until it is read.
+    function readWaiting() {
+      if (!options.caseCertainty || !context?.caseId) return;
+      const read = context;
+      Promise.resolve(options.caseCertainty(read.caseId)).then(certainty => {
+        if (context?.caseId !== read.caseId || context.generation !== read.generation) return;
+        const { confirmed, open } = certainty || {};
+        summary.waiting = confirmed && open?.cnt ? { confirmed: confirmed.cnt, open: open.cnt } : null;
+        refresh();
+      }).catch(() => { /* The count alone stays. */ });
+    }
     // A large package can take tens of minutes in one request. Show the time spent so it never reads as stalled.
     const now = options.now || (() => Date.now());
     let elapsedTimer = null;
@@ -33,7 +48,8 @@
       else dialog.removeAttribute('data-capture-locked');
       $('caseClose').disabled = $('caseCloseFooter').disabled = deletionLocked();
       $('caseContext').textContent = `当前案件：${summary.name || '未选择案件'} · 画布：${summary.canvasName || '默认画布'}`;
-      const flows = summary.flows == null ? '流水笔数待定' : `流水 ${count(summary.flows)} 笔`;
+      const flows = summary.waiting ? `流水 ${count(summary.waiting.confirmed)} 笔、待认定 ${count(summary.waiting.open)} 笔`
+        : summary.flows == null ? '流水笔数待定' : `流水 ${count(summary.flows)} 笔`;
       $('caseCounts').textContent = `${flows} · 账户 ${count(summary.accounts)} 个`;
       $('caseHome').hidden = view !== 'home';
       $('caseHomeFooter').hidden = view !== 'home';
@@ -42,8 +58,8 @@
       $('caseDetailTitle').textContent = titles[view] || '';
       $('caseDetailHelp').textContent = ({
         new: '创建独立案件，现有案件的数据和画布继续保留。',
-        import: '案件包会导入为新案件；同名案件自动编号。',
-        export: '导出整个案件的已保存数据与命名画布。原始上传文件和知识库不包含在案件包内。',
+        import: '案件包会导入为新案件；同名案件自动编号。包内不含原件，导入后再次添加相同的原件即可查看原始行，不会重复计入。',
+        export: '导出整个案件的已保存数据与命名画布。原始上传文件和知识库不包含在案件包内，请另外保存原件：导入案件包后再次添加相同的原件，即可重新查看原始行。',
         delete: `将删除「${summary.name}」。案件数据删除后无法恢复；本案知识库、Agent 对话和产出文件会移入回收站，可从回收站找回。`,
       })[view] || '';
       $('caseNameGroup').hidden = view !== 'new' || phase === 'done';
@@ -93,7 +109,7 @@
       trigger = button || trigger;
       if (!pending && phase === 'done' && !result) home();
       if (!context || view === 'home') capture();
-      refresh();
+      refresh(); readWaiting();
       if (!dialog.open) dialog.showModal();
     }
     function close() { if (!deletionLocked() && dialog.open) dialog.close(); }

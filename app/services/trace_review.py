@@ -198,6 +198,7 @@ def _locators(case_id, flow_ids, *, include_ledger=False, unique=False, every_so
               "json_extract_string(r.details_json,'$.reported_status') reported_status,"
               "json_extract_string(r.details_json,'$.sign_convention') sign_convention,"
               f"json_extract_string(r.details_json,'$.{table_amount_sign.QUESTION}') sign_question,"
+              f"json_extract_string(r.details_json,'$.{table_amount_sign.DIRECTION_ASKED_BY}') direction_asked_by,"
               "m.sha256 member_sha256,"
               f"json_extract_string(r.details_json,'$.{table_import.TRIAL_MEMBER_PROFILE_FIELD}') trial_member_profile,"
               if include_ledger else "")
@@ -278,10 +279,10 @@ def _review_table_summary(receipt):
 
 def _recorded_counter_columns(case_id, locators):
     source_ids = {entry["source_id"] for entry in locators.values()
-                  if not entry["identity_evidence"] and not entry["native_pair_contract"] and entry["header_scope"]}
+                  if not entry["identity_evidence"] and not entry["native_pair_contract"]}
     if not source_ids:
         return
-    evidence = {}
+    evidence, headers = {}, defaultdict(set)
     card_regions = set()
     for receipt in db.q_raw("""select import_id,result_json,request_json from import_sessions
             where case_id=? and import_id in (select unnest(?::varchar[]))""", [case_id, list(source_ids)]):
@@ -289,6 +290,7 @@ def _recorded_counter_columns(case_id, locators):
         for field in summary.get("mapping_evidence") or []:
             key = (receipt["import_id"], field.get("member_path"), str(field.get("header_row")))
             basis, label = field.get("basis"), field.get("column")
+            headers[key[:2]].add(key[2])
             if field.get("field") == "counter_card":
                 card_regions.add(key)
             elif (field.get("field") == "counter_account" and str(field.get("candidate_count")) == "1"
@@ -296,7 +298,10 @@ def _recorded_counter_columns(case_id, locators):
                        and label in {"交易对方账卡号", "交易对手账卡号"})):
                 evidence[key] = label
     for entry in locators.values():
-        key = (entry["source_id"], entry["member_path"], entry["header_scope"])
+        scope = entry["header_scope"]
+        if not scope and entry["disposition"] == "imported" and len(only := headers[entry["source_id"], entry["member_path"]]) == 1:
+            [scope] = only  # The record names no heading, and its table has one alone.
+        key = (entry["source_id"], entry["member_path"], scope)
         # An empty account cell may have been replaced by a card in the
         # financial endpoint. Column metadata cannot establish this row's type.
         if key not in card_regions:
@@ -346,8 +351,9 @@ _TOLD_BY_BALANCES = frozenset((table_amount_sign.BOOK_BASIS, table_amount_sign.R
 
 def _booked_direction(row, locator):
     """The direction of a posting whose import keeps no snapshot of the original: the user said what its word means
-    ("user_word"), the balances of its ledger did ("balances"), or the original writes it in a way the import read
-    ("source_words"). It proves nothing; it only says what was booked, and by whom."""
+    ("user_word"), the balances of its ledger did ("balances"), its table writes one way of payment with a minus
+    ("amount_sign"), or the original writes it in a way the import read ("source_words"). It proves nothing; it only says
+    what was booked, and by whom."""
     basis = locator.get("direction_basis")
     if locator.get("ledger_evidence") or locator.get("identity_evidence") or locator.get("disposition") != "imported" or not basis:
         return None, None
@@ -355,13 +361,20 @@ def _booked_direction(row, locator):
     written = {field: row.get("raw_" + field) for field in ("self_account", "payer_account", "payee_account")}
     if direction is None or trace_group_evidence._direction(written, written["self_account"]) != direction:
         return None, None
-    if locator.get("sign_convention") == table_amount_sign.STATED_CONVENTION:
+    if (locator.get("sign_convention") == table_amount_sign.STATED_CONVENTION
+            or basis in (table_amount_sign.ANSWER_BASIS, table_amount_sign.FOLLOWED_BASIS)):
         return direction, "user_word"
-    if basis in _TOLD_BY_BALANCES:
+    if basis in _TOLD_BY_BALANCES or basis == table_amount_sign.SIGN_BASIS:
         # A row counted while its direction is still asked is not settled by them.
-        asked = json.loads(locator.get("sign_question") or "{}").get("field") == "direction"
-        return (None, None) if asked else (direction, "balances")
+        return (None, None) if _asks_direction(locator) else (
+            direction, "amount_sign" if basis == table_amount_sign.SIGN_BASIS else "balances")
     return (direction, "source_words") if basis == "explicit_direction" else (None, None)
+
+
+def _asks_direction(locator):
+    """Whether a row counts while the way it moved is asked, at itself or at another row of its table."""
+    return (json.loads(locator.get("sign_question") or "{}").get("field") == "direction"
+            or bool(locator.get("direction_asked_by")))
 
 
 def _review_time_precision(row, locator):
@@ -564,6 +577,9 @@ def _outline(row, locator):
         "direction": direction,
         "book_direction": book_direction,
         "book_direction_basis": basis,
+        # How a row counts whose direction is still asked. No proof, and no direction of the book.
+        "provisional_direction": ({"payer": "out", "payee": "in"}.get(owner) if book_direction is None
+                                  and locator.get("disposition") == "imported" and _asks_direction(locator) else None),
         "trade_time_precision": precision,
         "trade_time_source_date": source_date,
         "counter_card": counter_card,
@@ -603,6 +619,12 @@ def _decorate_rows(case_id, rows, roles):
             if row is not None and len(shown[fold["kept_id"]]) > 1:
                 row["same_side_role"] = "kept" if fold["kept_id"] == fold["flow_id"] else "folded"
                 row["same_side_kept_id"] = str(fold["kept_id"])
+    if any(entry.get("direction_asked_by") for entry in locators.values()):
+        # The row named there may ask whose account the table is, or be answered: then this row's direction stands.
+        asked = source_ledger.following(case_id)
+        for flow_id, entry in locators.items():
+            if str(flow_id) not in asked:
+                entry["direction_asked_by"] = None
     _recorded_counter_columns(case_id, locators)
     time_precision.show_midnights(case_id, rows.values())
     for row in rows.values():
@@ -1996,8 +2018,8 @@ def _original(case_id, canvas_id, anchor_id, flow_id, token, *, product=False):
             _require(token, case_id, canvas_id, anchor_id=anchor_id)
         located = [{**_original_display(locator), "cells": [], "download_url": None} for locator in locators]
         return {"pair": pair, "originals": located,
-                "message": "原行位置仍可核对，原件字节当前不可用。" if len(located) == 1
-                else f"已登记的 {len(located)} 处原行位置仍可核对，各份原件字节当前均不可用。"}
+                "message": "原行位置仍可核对，原件当前不可用。再次添加相同的原件后即可查看，不会重复计入。" if len(located) == 1
+                else f"已登记的 {len(located)} 处原行位置仍可核对，各份原件当前均不可用。再次添加相同的原件后即可查看，不会重复计入。"}
     locator, evidence, cells = readable
     display = _original_display(locator)
     download_url = None if books else f"/api/v1/cases/{case_id}/sources/{locator['source_id']}/file"

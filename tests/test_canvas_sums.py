@@ -1379,3 +1379,36 @@ def test_a_failed_sum_cannot_keep_a_revoked_snapshot(two, client, desktop, monke
     changed = False
     # Reappearing files cannot revive the request that lost its authority.
     send(desktop, request("case_db_answer", {"text": "[[R1]]", "late": True}), 409)
+
+
+def test_by_payer_and_payee_every_one_is_named(two):
+    """Nobody can read a name from 2 个对方, least of all in the file made of it. The sums stay the same."""
+    plain = asker(two)()
+    assert "个对方" in plain
+    for question in ("请把本案全部往来按付款方、收款方汇总，写成一份 Excel 文件，要有笔数和金额合计。", "第二页按付款方和收款方列表"):
+        for given in ({}, {"by": "对方"}):
+            text = asker(two, question)(**given)
+            assert lines(text) and not any(re.search(r"\d+ 个(?:对方|账户)", side) for payer, payee, *_ in lines(text) for side in (payer, payee))
+            assert sum(count for *_, count, _ in lines(text)) == 8
+            assert sum(one[-1] for one in lines(text)) == sum(one[-1] for one in lines(plain))
+    # Whom the most went to is told of each party as a whole, as before.
+    most = re.search("收本方钱最多的：[^。；]*", asker(two)(by="对方"))
+    assert most and most[0] in asker(two, "按付款方、收款方汇总")(by="对方")
+
+
+def test_the_words_beside_a_file_keep_only_what_the_program_shows(two):
+    holds = "文件已存好：往来.xlsx。\n\n| 付款方 | 收款方 | 笔数 | 金额 |\n| --- | --- | --- | --- |\n| 合计 |  | 17 | 637,300.00 |"
+    words = "已按要求做好。\n\n| 工作表 | 数据行 | 合计 |\n| --- | --- | --- |\n| CNY | 12 笔 | 637,300.00 |\n\n共 17 笔，合计 637,300.00。\n其中 11 笔已确认。"
+    said = canvas_answer.beside(asker(two).facts, holds, words)
+    assert "已按要求做好。" in said and "共 17 笔，合计 637,300.00。" in said
+    assert "12 笔" not in said and "数据行" not in said and "11 笔" not in said
+
+
+@pytest.mark.parametrize("words, kept", [
+    ("待认定 15 笔。", False), ("其中 15 笔待认定。", False), ("待认定两笔。", True), ("待认定三笔。", False), ("已确认两笔。", False),
+    ("| 状态 | 笔数 |\n| --- | --- |\n| 待认定 | 15 笔 |", False),
+    ("| 已确认笔数 | 待认定笔数 |\n| --- | --- |\n| 2 | 15 |", False), ("| 状态 | 笔数 |\n| --- | --- |\n| 待认定 | 2 笔 |", True), ("一共十七笔。", True), ("一共十八笔。", False),
+    ("已确认 15 笔，待认定 2 笔。", True), ("**待认定** 15 笔。", False), ("每一笔都写了原件位置。", True), ("最后一笔在五月。", True), ("待认定一笔。", False)])
+def test_a_right_number_under_the_wrong_name_is_dropped_as_well(words, kept):
+    holds = "文件已存好：往来.xlsx。\n\n共 17 笔，已确认 15 笔 CNY 600,000.00，待认定 2 笔 CNY 37,300.00。"
+    assert bool(canvas_answer._borne_out(words, holds)) is kept

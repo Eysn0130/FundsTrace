@@ -74,6 +74,7 @@ const feedbackReasons: Record<string, string> = {
   summary_row: '汇总行，未计入（与同一工作簿明细表当天同方向同币种各行之和相等）',
   row_group_part: '与同组首行合读为一笔交易的续行，不另计入',
   header_upper_row: '两行表头的上层，已与下层合读为字段名，未作为交易',
+  left_out_by_user: '由用户指定不计入',
   reversal_pair: '冲正与被冲正的交易已配对，双方均不计入',
   limit_change: '限额或额度调整记录，没有资金变动', instruction_receipt: '指令受理记录，不是交易',
   tiered_header_parent: '多层表头的上层，未作为交易',
