@@ -38,8 +38,9 @@ def _ledger(tail, rows):
 def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, database, make_case, models):
     seen, rule = models
     # C9, a serial number, is left to the user: no answer about it could be checked.
-    choices = {"C7": "summary", "C8": "channel", "C10": "time_part", "C11": "currency", "C12": "balance"}
-    _replies(rule, choices)
+    # C10, 交易时点, is no question either: the rule reads it as the clock of the day beside it.
+    choices = {"C7": "summary", "C8": "channel", "C11": "currency", "C12": "balance"}
+    _replies(rule, {**choices, "C10": "time_part"})
     case = make_case()
     data = _ledger("业务附言,办理渠道,交易流水标识,交易时点,记账币别,本次账面余额（分）,无关附项",
                    ["合成说明一,网银,70000017,10:01:02,USD,21035,测试", "合成说明二,分行,70000005,10:02:03,USD,11010,测试"])
@@ -83,7 +84,7 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
     assert [[cell["value"] for cell in record["original"]] for record in readback] == [
         line.split(",") for line in data.decode().splitlines()[1:]]
     assert {(cell["column"], role) for cell in readback[0]["original"] if cell["column"] >= 7
-            for role in cell["fields"]} == {(int(c[1:]), field) for c, field in choices.items()}
+            for role in cell["fields"]} == {(int(c[1:]), field) for c, field in choices.items()} | {(10, "trade_time")}
     client.delete(base + f"/sources/{view['import_id']}/operation",
                   params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 0

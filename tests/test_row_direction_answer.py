@@ -809,7 +809,7 @@ def test_a_row_its_balances_contradict_shows_both_readings_and_takes_an_answer(c
     case = opened(_marked_ledger(twice))
     asked = _marked(database, case)
     [(row, (way, reason, given))] = asked.items()
-    assert (row, way, given) == (223, "out", None)
+    assert (row, way, given) == (223, "in", None)
     assert "按支出，本行之前的余额应为 120.00；按收入，应为 80.00；相邻的原第 222 行余额 80.00" in reason
     for said in ("in", "out"):
         settle(client, database, case, said, row=row)
@@ -857,11 +857,11 @@ def test_a_marked_row_in_two_files_can_be_confirmed_and_is_not_turned_in_one_of_
     def say(source_id, way):
         return client.post(f"/api/v1/cases/{case}/imports/{source_id}/row-directions",
                            json={"rows": [{"member_path": "table.csv", "source_row": 223, "direction": way}]})
-    refused = say(kept(), "in")
+    refused = say(kept(), "out")
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "row_direction_shared"
     assert len(source_ledger.open_questions(case)) == 2
     for left in (1, 0):    # Each file prints its own row and is confirmed by itself.
-        started = say(kept(), "out")
+        started = say(kept(), "in")
         assert started.status_code == 200, started.text
         assert waited(database, started.json()["import_id"])["stage"] == "done"
         assert len(source_ledger.open_questions(case)) == left
@@ -894,7 +894,7 @@ def _numberless(data):
 
 
 @pytest.mark.parametrize("numbers", [True, False])
-@pytest.mark.parametrize("build,at,counted", [("_marked_ledger", "09:30:00", "out"), ("_likely_ledger", "09:01:14", "in")])
+@pytest.mark.parametrize("build,at,counted", [("_marked_ledger", "09:30:00", "in"), ("_likely_ledger", "09:01:14", "in")])
 def test_a_payment_two_files_hold_never_counts_both_ways_after_an_answer(client, database, opened, build, at, counted, numbers):
     data = globals()[build]()
     data = data if numbers else _numberless(data)
@@ -989,7 +989,7 @@ def test_an_answer_in_one_of_two_tables_never_counts_the_payment_both_ways(clien
     [(member, _, row, reason)] = _waiting(database, case)
     assert (row, reason) == (4, "direction_balanced_elsewhere") and _ways(database, case, "09:01:14") == ["in"]
     [(place, asked)] = [(item["member_path"], item["source_row"]) for item in database.q_raw(
-        "select member_path,source_row from import_records where case_id=? and disposition='imported' and contains(details_json,'像是退回')", [case])]
+        "select member_path,source_row from import_records where case_id=? and disposition='imported' and contains(details_json,'已按余额变动的方向计入')", [case])]
     for said, waits in (("in", "direction_answered_elsewhere"), (None, "direction_balanced_elsewhere")):
         settle(client, database, case, said, row=asked, member=place)
         assert _ways(database, case, "09:01:14") == ["in"]
@@ -1055,7 +1055,7 @@ def test_a_second_file_of_rows_with_a_date_alone_waits_for_the_answer(client, da
     data = data if numbers else _numberless(data)
     case = opened(data)
     [row] = _marked(database, case)
-    settle(client, database, case, "in", row=row)
+    settle(client, database, case, "out", row=row)  # The balances say in, and so does the second file.
     register(client, case, ("b.csv", data + b"\n"))
     assert [(line, reason) for _, _, line, reason in _waiting(database, case)] == [(row, "direction_answered_elsewhere")]
 
@@ -1072,6 +1072,7 @@ def test_a_re_read_counts_a_payment_of_two_files_once_and_as_its_balances_say(cl
     with monkeypatch.context() as former:
         former.setattr(import_posting_overlap, "balanced_otherwise", lambda *args, **kwargs: set())
         former.setattr(table_restorations._Book, "likely", lambda self, found: {})
+        former.setattr(table_restorations._Book, "stepped", lambda self, found, answers=None: {})
         for file in reversed(files) if short_first else files:
             register(client, case, file)
     assert _ways(database, case, "09:01:14") == (["in", "out"] if certain else ["out"])

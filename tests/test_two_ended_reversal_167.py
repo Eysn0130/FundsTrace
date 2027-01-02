@@ -1037,4 +1037,4 @@ def test_a_v89_cache_cannot_hide_masked_parties_on_open(client, database, make_c
         _settle(cid)
         assert len(_money(client, cid, 2, CNY="20.02")) == 2
         assert database.q_raw("select policy from mirror_state where case_id=?", [cid]) == [
-            {"policy": "ledger-mirror-pairs-v98"}]
+            {"policy": "ledger-mirror-pairs-v100"}]
