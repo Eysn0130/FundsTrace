@@ -80,7 +80,7 @@ def _settled(monkeypatch, stamps, agreed):
     for copy, stamp in enumerate(stamps):
         rows.append({"id": 1 + copy, "own": "AB"[copy], "stamp": stamp, "amount": 10, "balance": 90, "currency": "CNY", "paid": True})
         folds.append((1 + copy, 2))
-    answers = iter(([{"kept": 2}], [{"own": "A"}, {"own": "B"}], rows))
+    answers = iter(([{"kept": 2}], [{"own": "A"}, {"own": "B"}], rows, []))
     monkeypatch.setattr(posting_days.db, "q_raw", lambda *_: next(answers))
     kept, [(shown, other, why)] = posting_days.settle(1, folds, lambda ids: {flow: 0 for flow in ids})
     assert dict(kept)[1] == dict(kept)[2] == shown and {shown, other} == {1, 2} and len(kept) == len(folds)
@@ -133,7 +133,9 @@ def _state(client, case):
     shown = db.q_raw("""select trade_time at_,amount from effective_flows f where case_id=? and id not in
         (select flow_id from same_side_folds where case_id=f.case_id and flow_id<>kept_id) order by all""", [case])
     assert _count(client, case) == len(shown)
-    return [(row["at_"], row["amount"]) for row in shown], sum(len(group["member_ids"]) for group in same_side_pairs.undecided_groups(case))
+    waiting = same_side_pairs.undecided_groups(case)
+    assert waiting or source_ledger.open_questions(case) == []  # Nor is the day of any open.
+    return [(row["at_"], row["amount"]) for row in shown], sum(len(group["member_ids"]) for group in waiting)
 
 
 @pytest.mark.parametrize("files", ["two", "turned", "three"])
@@ -157,12 +159,14 @@ def test_two_files_of_one_number_that_date_a_payment_a_day_apart_count_it_once(c
         assert _state(client, case) == (true, 0)
 
 
-@pytest.mark.parametrize("what", ["no number", "a file that begins later", "no balance"])
+@pytest.mark.parametrize("what", ["no number", "a file that begins later", "no balance", "neither"])
 def test_what_does_not_prove_one_payment_a_day_apart_counts_twice_and_asks(client, make_case, what):
     rows, moments = _rows(LATE[:1]), {LATE[0][0]}
-    if what == "no number":
+    if what in ("no number", "neither"):
         rows = [(*row[:4], "0") if row[0] in moments else row for row in rows]
     shifted = _shift(rows, moments)
+    if what == "neither":
+        rows, shifted = ([(at, amount, "" if number == "0" else held, way, number) for at, amount, held, way, number in listed] for listed in (rows, shifted))
     if what == "a file that begins later":
         shifted = [row for row in shifted if row[0].day > 3]
     if what == "no balance":
@@ -174,6 +178,29 @@ def test_what_does_not_prove_one_payment_a_day_apart_counts_twice_and_asks(clien
             _commit(client, case, preview(client, case, raw))
         shown, waiting = _state(client, case)
         assert len(shown) == len(rows) + 1 and waiting == 2, what
+
+
+def test_the_later_day_is_shown_where_the_balances_close_with_it_alone(client, make_case):
+    """Payments stand between the two days: the one file writes the payment of noon a day too early."""
+    rows, at = _rows([(_at(9, "12:00:05"), Decimal("19.90"), "出")]), _at(9, "12:00:05")
+    early = [(one - DAY if one == at else one, *rest) for one, *rest in rows]
+    for order in (1, -1):
+        case = make_case(f"later {order}")
+        for raw in (_book(CARD, rows), _book(CARD, early))[::order]:
+            _commit(client, case, preview(client, case, raw))
+        assert _state(client, case) == ([(at, amount) for at, amount, *_ in rows], 0)
+        assert [row["why"] for row in db.q_raw("select why from posting_days where case_id=?", [case])] == ["chain"]
+
+
+def test_three_nights_of_their_own_numbers_written_a_day_later_are_asked_about(client, make_case):
+    """No balance: the second night of the one file stands at the clock of the first night of the other, with another long number."""
+    rows, nights = _rows([]), [(_at(21, "23:10:00") + day * DAY, Decimal("500.00"), "", "出", f"2024T{day + 1}0000002") for day in range(3)]
+    late = [(_at(28, "10:00:00"), Decimal("1.00"), rows[-1][2] - 1501, "出", "2024T90000001")]
+    case = make_case("three nights")
+    for listed in (nights, _shift(nights, {at for at, *_ in nights})):
+        _commit(client, case, preview(client, case, _book(CARD, rows + listed + late)))
+    shown, waiting = _state(client, case)
+    assert (len(shown), waiting) == (len(rows) + 4 + 3, 6)  # Without a balance nothing proves them one; each night is asked.
 
 
 def test_a_payment_of_every_night_stays_as_often_as_a_file_lists_it(client, make_case):
