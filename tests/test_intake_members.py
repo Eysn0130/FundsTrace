@@ -187,24 +187,16 @@ def test_plain_member_reasons_stay_as_they_are(client, make_case):
         "c.csv": ("空文件", None), "x.bin": ("格式尚未适配，原件已保留", None)}
 
 
-def test_an_unreadable_member_never_counts_as_already_imported(client, database, make_case, monkeypatch):
+def test_an_unreadable_member_never_counts_as_already_imported(client, database, make_case):
     # Review L6: unreadable, empty and system-metadata members are registered
     # with a SHA-256 but carry no transaction fact. When the same bytes are
-    # read later (here: a reader that failed the first time), their rows are
+    # read later (here: a page first named as a file of no known kind), their rows are
     # new rows, neither duplicates nor history conflicts.
-    from app import table_import, table_markup
     page, metadata = html_table(prefix="H"), b"\x00\x00\x00\x01Bud1" + b"\x00" * 64
     cid = make_case("SYN unreadable then read")
-    read = table_markup.read_html
-
-    def failing(raw):
-        raise table_import.TableImportError("无法读取表格文件")
-
-    monkeypatch.setattr(table_markup, "read_html", failing)
-    first = directory(client, cid, [("a.csv", csv_bytes()), ("网银.html", page), ("c.csv", b""), (".DS_Store", metadata)]).json()
-    assert sorted(failures(first)) == ["c.csv", "网银.html"]
+    first = directory(client, cid, [("a.csv", csv_bytes()), ("网银.bin", page), ("c.csv", b""), (".DS_Store", metadata)]).json()
+    assert sorted(failures(first)) == ["c.csv", "网银.bin"]
     assert complete(client, cid, first)["result"]["ok"] == 3
-    monkeypatch.setattr(table_markup, "read_html", read)
     second = directory(client, cid, [("网银.html", page), ("c.csv", b""), (".DS_Store", metadata)]).json()
     assert failures(second) == {"c.csv": "空文件"}
     assert second["table_summary"]["accepted"] == 3 and second["table_summary"]["unresolved"] == 1
