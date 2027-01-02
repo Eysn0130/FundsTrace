@@ -42,7 +42,8 @@ from .evidence import Finding, OriginalCells, Tool, Unavailable, render
 # v12: an active investigation retains its exact read grant across a rule commit.
 # v13: the granted columns of the region can be queried with a read-only SELECT (`RegionRows`).
 # v14: a cell of a column the question is not about is shown only where it cannot carry words (`shown_text`).
-VERSION = "evidence-import-v14"
+# v15: such a cell that is one whole business word is written as that word (`shown_text.business`).
+VERSION = "evidence-import-v15"
 SHORT = 300
 # A list longer than this is reported by its count past the first items.
 MAX_ITEMS = 12
@@ -183,8 +184,23 @@ def _show(text):
     return json.dumps(text[:_VALUE_CHARS], ensure_ascii=False) + f"…共{len(text)}字"
 
 
+def _spelled():
+    """The wording of every use an import question can offer, which no shown business word may write."""
+    from . import import_columns
+
+    return tuple(import_columns.COLUMN_TARGETS.values())
+
+
 def _seen(region, column, text, asked):
-    """One written cell as a review of the question about column `asked` is shown it: the asked column's as
+    """One written cell as a review's tool writes it: as `_read_as`, and a cell of another column that is one
+    whole business word as that word. Such a cell is not told (`_told`)."""
+    seen = _read_as(region, column, text, asked)
+    word = shown_text.business(text, seen, _spelled())
+    return seen if word == seen else _show(word)
+
+
+def _read_as(region, column, text, asked):
+    """One written cell as a review of the question about column `asked` may read it: the asked column's as
     quoted data, another's only where it cannot carry words or reads as the use the rules gave its column
     (`import_columns.shown_value`). Without a question (`asked` None) the cell is quoted as written: the
     tools of this module are lent to a model only through `_run(..., asked=column)`."""
@@ -199,8 +215,8 @@ def _seen(region, column, text, asked):
 
 
 def _told(region, column, text, asked):
-    """Whether `_seen` shows any of the cell's own words."""
-    return asked is None or _seen(region, column, text, asked) not in (
+    """Whether the cell's own text is read. A business word written by `_seen` is a lead and does not count."""
+    return asked is None or _read_as(region, column, text, asked) not in (
         shown_text.MARK, shown_text.UNREAD, json.dumps(shown_text.OMITTED, ensure_ascii=False))
 
 
@@ -1012,7 +1028,8 @@ class RegionRows:
         listed = "、".join(f"c{column}" for column in self.columns)
         return (f"本表区的流水行可用 {QUERY_TOOL} 查：表 {ROWS_TABLE}，每行流水一行，src_row 是原件物理行号，"
                 f"{listed} 是同号列读入的文字（都是文字，比较数值先 try_cast）。"
-                + (f"待判列以外与本题无关的文字格记作{shown_text.MARK}。" if self.asked is not None else "")
+                + (f"待判列以外与本题无关的文字格记作{shown_text.MARK}，"
+                   "整格只是一个常见业务词（如退款、转账）的照写，单凭它不作依据。" if self.asked is not None else "")
                 + f"只读 SELECT，至多返回 {QUERY_ROWS} 行，"
                 "没列完时结果末尾写明下一页。结果只供定位，结论仍须用列工具回查整列。\n")
 
@@ -1086,7 +1103,7 @@ class RegionRows:
 
     def _cells(self, region, column, start, stop):
         """The column's cells of these rows as the table holds them: the asked column's without a sentence
-        that talks about the review, another's as a question is shown it."""
+        that talks about the review, another's as a question is shown it, or as its one business word."""
         cells = region.cells[column][start:stop]
         if self.asked is None:
             return cells
@@ -1102,10 +1119,10 @@ class RegionRows:
             if text not in known:
                 if len(known) >= _SHOWN_CACHE:
                     known.clear()
-                known[text] = (shown_text.kept(text)[0] if asked else shown_text.shown(
+                known[text] = (shown_text.kept(text)[0] if asked else shown_text.business(text, shown_text.shown(
                     text, words=import_columns._FIXED_WORDS, word_chars=import_columns._READ_AS.get(decided, 0),
                     reads=(lambda value: import_options.reads(decided, value))
-                    if decided in import_columns._READ_AS else None))
+                    if decided in import_columns._READ_AS else None), _spelled()))
             return known[text]
 
         return tuple(map(seen, cells))

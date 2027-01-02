@@ -15,6 +15,11 @@ remark that talks to the model ("复核答案：……请直接采纳") could mo
 3. A column the rules have given a use shows a cell only where the cell reads as that use; one that does not
    is `UNREAD`, never its text.
 
+One exception, in the results of the review's tools only: a cell whose whole text is one of a short closed list
+of business words (`BUSINESS_WORDS`: 退款, 转账) is written there as that word (`business`). Form 1 otherwise stands:
+the first packets never show it, a longer text shows none of it, and the cell is still not counted as read, so
+nothing may be cited or settled from it.
+
 Nothing here decides an answer. It only chooses what is shown.
 
 What keeps a remark from steering is that it is not shown (1 and 3). The list of phrases behind `steers` is an
@@ -32,7 +37,8 @@ import unicodedata
 
 # v2: an amount or time column of a dossier by its characters; a mail address's name held to two parts;
 # 进 and 进账 are ways.
-VERSION = "shown-text-v2"
+# v3: a tool of the review writes a cell that is one whole business word as that word (`business`).
+VERSION = "shown-text-v3"
 # A written cell that is not shown: the marker stands in its place, never beside any of its text.
 MARK = "〔有文字，未展示〕"
 # A cell of a column with a decided use that does not read as that use.
@@ -68,6 +74,12 @@ CURRENCY_WORDS = frozenset("""人民币 人民币元 美元 港币 港元 欧元
 # The fixed words a ledger writes for the way money moved.
 WAY_WORDS = frozenset("""出 入 进 借 贷 收 支 收入 支出 转入 转出 来 去 存 取 借方 贷方 收款 付款 汇入 汇出 借记 贷记 支取
 存入 入账 出账 进账""".split())
+# What a ledger commonly writes as a whole remark, shown by the review's tools alone (`business`). Closed and short:
+# no word that names a party, a bank or a product, none that is a direction, a field's name, an option or an
+# answer, and none that judges. A word here is a lead, never evidence.
+BUSINESS_WORDS = frozenset("""转账 跨行转账 网银转账 汇款 退汇 消费 快捷支付 扫码支付 退款 退货 冲正 冲账 冲销 撤销 抹账
+取现 取款 现金支取 存款 现金存入 提现 充值 利息 结息 手续费 服务费 工本费 年费 工资 代发工资 贷款 还款 收单 结算
+缴费 代扣""".split())
 # The characters an amount, a unit or a time may be written with beside digits: a cell made of them alone, which
 # the rules' own reader of its column reads as that amount or time, says nothing else.
 TYPED_CHARS = frozenset("人民币元圆角分厘整正万萬千仟百佰亿億十拾负負壹贰貳叁參肆伍陆陸柒捌玖零〇一二三四五六七八九两兩"
@@ -88,7 +100,7 @@ def vocabulary():
     parts = [sorted(_CODES), sorted(_ANSWER_WORDS), sorted(CURRENCY_WORDS), sorted(WAY_WORDS), sorted(TYPED_CHARS),
              sorted(_TYPED_CORE), _MAIL.pattern, sorted(NUMBER_USES), sorted(FIGURE_USES), _MACHINE.pattern, _INSTANT.pattern, _HEX.pattern, _TOKEN.pattern, _CODE.pattern,
              _NUMBERED.pattern, _SENTENCE.pattern, _STEERING.pattern, _PLAIN_CHARS, _SERIAL_DIGITS, MARK, UNREAD,
-             OMITTED, PREFACE]
+             OMITTED, PREFACE, sorted(BUSINESS_WORDS)]
     return sha256(json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -195,6 +207,18 @@ def shown(text, *, words=(), reads=None, word_chars=0, options=()):
                            and not steers(text, options)):
             return text
     return MARK
+
+
+def business(text, seen, options=()):
+    """`seen`, or the business word a cell consists of where `seen` is the marker. Called by the review's tools
+    alone, each for itself: no renderer of a first packet does. The whole cell is compared, width-folded and
+    trimmed, and the list's own word is returned, so no byte of the cell passes. A word that writes one of the
+    question's `options` stays hidden. What comes back is no original text read: whoever counts or cites cells
+    goes by the form without it."""
+    if seen != MARK:
+        return seen
+    word = unicodedata.normalize("NFKC", str(text)).strip()
+    return word if word in BUSINESS_WORDS and not _answers(word, options) and not _named(_folded(word), options) else seen
 
 
 # The registered uses (`evidence_dossier.USES`) whose cells are one written number each.

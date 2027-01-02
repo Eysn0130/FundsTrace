@@ -21,7 +21,8 @@ EXPORT_TOOL = "case_db_export"
 # v3: the task lists the tables (`BRIEF`), so a query needs no schema call first; a result that is not listed
 # whole says how to ask for the next page.
 # v4: a result shows a remark, a name or a file's name as one marker (`_seen`).
-VERSION = "case-tools-v4"
+# v5: a remark that is one whole business word is written as that word (`shown_text.business`).
+VERSION = "case-tools-v5"
 ROW_LIMIT = 50
 CHAR_LIMIT = 1500
 SQL_LIMIT = 2000
@@ -38,7 +39,7 @@ pairs_known 已认定的同笔：flow_no 并入 kept_flow_no，另有 kind、bas
 pending_members 待核组成员：flow_no、kind、group_key、side。
 accounts 本方账户：account、name、cards、records。
 source_records 每个登记位置一行：source_id、record_no、flow_no、disposition、reason_code。
-查询结果至多 50 行，篇幅不够时更少。没列完时结果末尾写明下一页的 LIMIT 和 OFFSET。摘要、户名、文件名这类文字在结果里记作〔有文字，未展示〕，仍可用来筛选。全部的列和说明在 case_db_schema，可以不查。"""
+查询结果至多 50 行，篇幅不够时更少。没列完时结果末尾写明下一页的 LIMIT 和 OFFSET。摘要、户名、文件名这类文字在结果里记作〔有文字，未展示〕，仍可用来筛选。整格只是一个常见业务词（如退款、转账）的摘要照写，本题其他工具也这样，单凭它不作依据。全部的列和说明在 case_db_schema，可以不查。"""
 
 _NO_ARGUMENTS = {"type": "object", "additionalProperties": False, "required": [], "properties": {}}
 _QUERY = {"type": "object", "additionalProperties": False, "required": ["sql"],
@@ -110,7 +111,9 @@ def _seen(name, text, evidence=()):
     any single written number; every other text (a remark, a name, a file's name) as one marker, the same
     whatever it says (`shown_text`). A filter may still test such a text; the result never shows it. A
     column the question is about (`evidence`, the other party's name of a trace) is shown without a sentence
-    that talks about the review. The person's own questions on the canvas read the registered text."""
+    that talks about the review. A remark under its own column name that is one whole business word is written
+    as that word, unless it writes one of the options given (`shown_text.about`). The person's own
+    questions on the canvas read the registered text."""
     if name in evidence:
         return shown_text.kept(text)[0]
     if name == "cards":
@@ -118,7 +121,8 @@ def _seen(name, text, evidence=()):
     if (name in _NUMBER_COLUMNS and shown_text.token(text) or name in _CODE_COLUMNS and shown_text.code(text)
             or name in _FIGURE_FIELDS and shown_text.typed(text)):
         return text
-    return shown_text.shown(text, words=_OWN_WORDS)
+    seen = shown_text.shown(text, words=_OWN_WORDS)
+    return shown_text.business(text, seen, shown_text.options()) if name == "summary" else seen
 
 
 def _engine(error):
