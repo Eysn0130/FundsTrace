@@ -32,10 +32,15 @@
       }).catch(() => { /* The count alone stays. */ });
     }
     const certaintyNow = () => summary.split?.certainty || summary.certainty;
-    const countText = () => {
+    // Number and state are of one answer: the page's own count may be older than the comparison that settled the case.
+    const countedNow = () => {
       const { confirmed, open } = certaintyNow() || {};
-      return confirmed && open?.cnt ? `流水 ${count(confirmed.cnt)} 笔、待认定 ${count(open.cnt)} 笔`
-        : summary.flows == null ? '流水笔数待定' : `流水 ${count(summary.flows)} 笔${unsettled(certaintyNow())}`;
+      return confirmed ? Number(confirmed.cnt) + Number(open?.cnt || 0) : summary.flows;
+    };
+    const countText = () => {
+      const { confirmed, open } = certaintyNow() || {}, flows = countedNow();
+      return confirmed && Number(open?.cnt) ? `流水 ${count(confirmed.cnt)} 笔、待认定 ${count(open.cnt)} 笔`
+        : flows == null ? '流水笔数待定' : `流水 ${count(flows)} 笔${unsettled(certaintyNow())}`;
     };
     // A large package can take tens of minutes in one request. Show the time spent so it never reads as stalled.
     const now = options.now || (() => Date.now());
@@ -166,7 +171,7 @@
           }
           job.mutationSent = true;
           refresh();
-          const flowsBefore = summary.flows, note = unsettled(certaintyNow());
+          const flowsBefore = countedNow(), note = unsettled(certaintyNow());
           await options.deleteCase(job.context.caseId);
           job.committed = true;
           phase = 'done'; feedback = `案件已删除${flowsBefore == null ? '' : ` · ${count(flowsBefore)} 笔流水${note}`}`;

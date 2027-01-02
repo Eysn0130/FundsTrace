@@ -295,6 +295,18 @@ test('an open case dialog follows the comparison of copied books, also where an 
   await silent.open(); assert.match(silent.element('caseCounts').textContent, /待重新核对/);
 });
 
+test('a case dialog takes the number from the answer that gives its state, also after the deletion', async () => {
+  const pending = { state: 'pending', confirmed: null, open: null }, settled = (confirmed, open) => ({ state: 'settled', confirmed: { cnt: confirmed }, open: { cnt: open } });
+  for (const [answer, shown, deleted] of [[settled(62, 0), '流水 62 笔', '62 笔流水'], [settled(60, 2), '流水 60 笔、待认定 2 笔', '62 笔流水'],
+    [settled('60', '2'), '流水 60 笔、待认定 2 笔', '62 笔流水'], [{ ...pending, state: 'failed' }, '流水 123 笔（待重新核对）', '123 笔流水（待重新核对）']]) {
+    const h = harness(); h.io('summary', () => ({ ...h.summary, certainty: pending })); h.io('certainty', () => Promise.resolve(answer));
+    await h.open(); assert.equal(h.element('caseCounts').textContent, `${shown} · 账户 45 个`);
+    await h.view('delete'); assert.ok(h.element('caseDeleteScope').textContent.startsWith(`${shown}、`), h.element('caseDeleteScope').textContent);
+    await h.submit(); assert.equal(h.calls.delete.length, 1);
+    assert.ok(h.element('caseFeedback').textContent.startsWith(`案件已删除 · ${deleted}`), h.element('caseFeedback').textContent);
+  }
+});
+
 test('a package without originals says how its original rows open again', async () => {
   for (const view of ['import', 'export']) {
     const h = harness(); await h.open(); await h.view(view);
