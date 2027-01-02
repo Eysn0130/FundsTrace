@@ -152,6 +152,16 @@ def test_a_file_alone_is_on_the_fast_reader(client, make_case, seen, name):
     assert sum(seen["rust"].values()) == sum(seen["rows"].values()) >= ROWS
 
 
+def test_amounts_with_thousands_commas_are_on_the_fast_reader(client, make_case, seen):
+    rows = text(ledger())
+    for row in rows:
+        row[AMOUNT], row[BALANCE] = (f"{float(row[place]) * 30:,.2f}" for place in (AMOUNT, BALANCE))
+    assert "," in rows[0][AMOUNT]
+    upload(client, make_case(), "one.csv", delimited(rows))
+    assert not seen["unlike"]
+    assert sum(seen["rust"].values()) == sum(seen["rows"].values()) >= ROWS
+
+
 def read(content, suffix, on, monkeypatch):
     monkeypatch.setenv("FUNDS_TRACE_STATEMENT_FIELDS", str(on))
     profile = table.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table.VOUCHER_REFERENCE_PROFILE

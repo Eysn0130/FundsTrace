@@ -17,11 +17,23 @@ fn amount(value: &str) -> Option<String> {
     let token = value.strip_prefix(['￥', '¥']).unwrap_or(value);
     let unsigned = token.strip_prefix(['+', '-']).unwrap_or(token);
     let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    if whole.contains(',') {
+        // 1,234,567.80: one to three digits, then groups of exactly three. A
+        // point behind groups needs its decimals. Anything else is Python's.
+        let mut groups = whole.split(',');
+        if !matches!(groups.next()?.len(), 1..=3)
+            || groups.any(|group| group.len() != 3)
+            || unsigned.ends_with('.')
+        {
+            return None;
+        }
+    }
+    let digits = whole.bytes().filter(|c| *c != b',');
     if whole.is_empty()
-        || whole.len() > 16
+        || digits.clone().count() > 16
         || fraction.len() > 2
-        || !whole
-            .bytes()
+        || !digits
+            .clone()
             .chain(fraction.bytes())
             .all(|c| c.is_ascii_digit())
     {
@@ -32,7 +44,7 @@ fn amount(value: &str) -> Option<String> {
     if token.starts_with('-') {
         result.push('-');
     }
-    result.push_str(whole);
+    result.extend(digits.map(char::from));
     result.push('.');
     result.push_str(fraction);
     result.push_str(&"00"[fraction.len()..]);
