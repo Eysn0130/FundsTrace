@@ -1161,6 +1161,22 @@ def test_a_row_its_own_two_balances_turn_keeps_their_direction_and_asks(client, 
     assert _undecided(records) == [] and back in _money_flows(client, case_id) and _asked(records) == [6]
 
 
+@pytest.mark.parametrize("flag", ["进", "出"])
+@pytest.mark.parametrize("right,wrong,turned", [(0, 1, 0), (0, 2, 0), (1, 1, 0), (2, 2, 0), (2, 1, 1), (3, 2, 2)])
+def test_rows_are_turned_only_where_more_rows_of_their_book_bear_the_flag_out(client, make_case, flag, right, wrong, turned):
+    # A loan, or two columns exchanged, denies every flag of a short book too.
+    headers = [*HEADERS[:5], "交易前账面余额", "交易后账面余额", *HEADERS[6:]]
+    balance, rows, sign = Decimal(9000), [], 1 if flag == "进" else -1
+    for number, amount in enumerate((300, 57, 41, 60, 11)[:right + wrong]):
+        before, balance = balance, balance + (sign if number < right else -sign) * amount
+        rows.append([f"2030-01-{number + 1:02d} 09:00:00", A, B, f"{amount}.00", flag, f"{before:.2f}", f"{balance:.2f}", "CNY", "转账"])
+    case_id, records = _read(client, make_case, rows, body=_csv(headers, rows))
+    against = {(B, A) if flag == "进" else (A, B)}
+    flows = _money_flows(client, case_id)
+    assert sum((payer, payee) not in against for payer, payee, _ in flows) == turned, (flows, _undecided(records))
+    assert turned == 0 or len(_asked(records)) == turned
+
+
 @pytest.mark.parametrize("flag,way", [("出", "out"), ("进", "in")])
 def test_a_card_titled_bill_with_a_row_without_a_time_is_read(client, make_case, flag, way):
     moves = [(way, f"{amount}.00", "") for amount in (300, 57, 41, 60, 11, 25, 130, 19)]

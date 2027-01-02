@@ -5,7 +5,7 @@ import zipfile
 
 import pytest
 
-from app import table_archive, table_import
+from app import native, statement_field_plan, table_archive, table_import
 from app.read_rows import ReadRows
 
 OWN, OTHER = "6222000000000018", "6222000000000026"
@@ -60,3 +60,39 @@ def test_a_row_let_go_is_read_as_before():
     assert all(type(row) is int for row in list.__getitem__(kept, slice(0, 300)))  # Only the packed block is held.
     assert list(kept) == rows and list(reversed(kept)) == rows[::-1]
     assert kept[3] == rows[3] and kept[-698] == rows[2] and kept[5:610:7] == rows[5:610:7] and len(kept) == 700
+
+
+@pytest.mark.skipif(native.module is None, reason="build the enabled module with scripts/build_native.py")
+def test_an_archive_is_still_read_by_the_native_module(monkeypatch):
+    read, prepare = [], statement_field_plan.prepare
+
+    def counted(rows, start, *rest):
+        found = prepare(rows, start, *rest)
+        read.extend(line for line in found.projected if line) if found else None
+        return found
+    monkeypatch.setattr(statement_field_plan, "prepare", counted)
+    table = [HEADERS, *_rows(700)]
+    plan = _parse(table)
+    assert len(read) == 700
+    monkeypatch.setattr(statement_field_plan, "prepare", lambda *_: None)
+    assert list(_parse(table)["rows"]) == list(plan["rows"])
+
+
+def test_rows_let_go_keep_the_batch_readers(monkeypatch):
+    asked = []
+
+    class Module:
+        class Declined(Exception):
+            pass
+
+        @staticmethod
+        def statement_tokens(rows, fields):
+            asked.append(rows)
+            return {}, {}
+    monkeypatch.setattr(native, "module", Module)
+    rows = ReadRows([["2026-03-01"]] * 700)
+    for at in range(256):
+        rows.let_go(at)
+    with table_import._token_window():
+        table_import._prime_window(rows, 200, {"trade_time": [{"index": 0}]})
+    assert asked == [[["2026-03-01"]] * 256]

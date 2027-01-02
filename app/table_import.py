@@ -6402,7 +6402,7 @@ def _book_beside(rows, candidates, ledger, region_header):
 def _following_in_book(rows, index, candidates, ledger, region_header, cache):
     """Look past interleaved accounts without rescanning a sheet for each anonymous row."""
     if not any(ledger):
-        return islice(rows, index, None)
+        return map(rows.__getitem__, range(index, len(rows)))
     if cache.get("mapping") is not candidates:
         cache.clear()
         cache.update(mapping=candidates, through=index, positions=defaultdict(list))
@@ -10914,7 +10914,7 @@ def _prime_window(rows, start, candidates):
         return
     slot[:] = {}, {}
     if (module is None or not (batch := getattr(module, "statement_tokens", None))
-            or type(rows) is not list or len(rows) < 64 or type(candidates) is not dict):
+            or type(rows) not in (list, ReadRows) or len(rows) < 64 or type(candidates) is not dict):
         return
     fields = [(item["index"], key == "trade_time") for key in ("trade_time", *_FOOTER_MONEY_FIELDS, "balance")
               for item in candidates.get(key, ()) if type(item) is dict and type(item.get("index")) is int and 0 <= item["index"] < 256]
@@ -23066,7 +23066,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                               _following_in_book(raw_rows, index, candidates, book[-1], region_header,
                                                                  last_entry.setdefault("following", {}))
                                               if not word and table_structure_reading.ask_balance_lookalikes()
-                                              else islice(raw_rows, index, None), region_header, last_entry.get("order"),
+                                              else map(raw_rows.__getitem__, range(index, len(raw_rows))), region_header, last_entry.get("order"),
                                               own_names(document["header_rows"][0]) if own_account or not candidates.get("self_name") else (),
                                               posting_row=result)
                 if doubt == table_row_doubts.LIKE_BALANCE_REASON:

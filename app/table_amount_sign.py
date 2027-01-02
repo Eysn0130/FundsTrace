@@ -5264,7 +5264,9 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
         stepped = {fact["row"] for fact in ledger if one_flag and not debt and _plain_flag(fact) and not fact.get("reversal")
                    and verdict in {"stand", "rows"} and fact.get("witness") and moved.get(fact["row"]) == {_turned(fact["flag"])}
                    and chain_direction(fact, proven)[0] == _turned(fact["flag"])}
-        if len(stepped) > ALONE_AGAINST:
+        # Where no more rows bear their flag out than deny it, the whole book may be read upside down (a loan, two columns
+        # exchanged): nothing is turned.
+        if len(stepped) > ALONE_AGAINST or len(stepped) >= sum(moved.get(fact["row"]) == {fact["flag"]} for fact in ledger if fact["flag"]):
             stepped = set()
         contra = {fact["row"] for fact in ledger if _plain_flag(fact) and fact["row"] not in stepped
                   and not (fact.get("reversal") and not (debt and fact.get("card_ledger")))

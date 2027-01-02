@@ -13,6 +13,7 @@ from . import (identity_complement, long_number_reading, native, return_interval
                source_ledger, statement_evidence, table_amount_sign, table_contracts,
                table_import as table, table_movement_units, table_status, table_structure_reading as structure,
                unit_captions, unit_statement_reading)
+from .read_rows import ReadRows
 
 _REQUIRED = {"trade_time", "amount", "currency", "direction", "self_account", "counter_account"}
 _FIELDS = _REQUIRED | {"trade_no", "balance", "self_name", "counter_name", "counter_bank",
@@ -164,7 +165,7 @@ def prepare(rows, start, candidates, headers, profile):
     module = native.module
     project = getattr(module, "statement_fields", None)
     slot = table._WINDOW.get()
-    if (project is None or type(rows) is not list or type(start) is not int
+    if (project is None or type(rows) not in (list, ReadRows) or type(start) is not int
             or not 0 <= start < len(rows) or not slot or not slot[0] or not slot[1]
             or not _current(profile)):
         return None

@@ -1055,7 +1055,7 @@ def test_a_second_file_of_rows_with_a_date_alone_waits_for_the_answer(client, da
     data = data if numbers else _numberless(data)
     case = opened(data)
     [row] = _marked(database, case)
-    settle(client, database, case, "in", row=row)
+    settle(client, database, case, "out", row=row)  # The balances say in, and so does the second file.
     register(client, case, ("b.csv", data + b"\n"))
     assert [(line, reason) for _, _, line, reason in _waiting(database, case)] == [(row, "direction_answered_elsewhere")]
 
@@ -1072,6 +1072,7 @@ def test_a_re_read_counts_a_payment_of_two_files_once_and_as_its_balances_say(cl
     with monkeypatch.context() as former:
         former.setattr(import_posting_overlap, "balanced_otherwise", lambda *args, **kwargs: set())
         former.setattr(table_restorations._Book, "likely", lambda self, found: {})
+        former.setattr(table_restorations._Book, "stepped", lambda self, found, answers=None: {})
         for file in reversed(files) if short_first else files:
             register(client, case, file)
     assert _ways(database, case, "09:01:14") == (["in", "out"] if certain else ["out"])
