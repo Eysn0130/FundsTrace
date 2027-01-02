@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
-from app import import_preview_cache, table_import, table_tiered_headers as tier
+from app import import_preview_cache, table_import, table_structure_reading, table_tiered_headers as tier
 from app.main import app
 from test_automatic_table_import import preview
 from test_direction_recheck import DECLARED, OPPOSITE, DETAIL
@@ -182,14 +182,43 @@ def test_pure_event_xlsx_keeps_v71_and_frozen_mixed_v71_replays(client, make_cas
             saved["amount"], saved["balance"], saved["currency"]) == expected
 
     historical = make_case("Synthetic frozen event workbook")
+    # Simulate a saved v71 re-preview under the earlier v29 sign gate.
+    # From v31 the commit reselects events from v69 after a cache miss,
+    # which would reject this mixed workbook as a new upload. Only the
+    # initial selector predates tiers. Commit under the current service.
+    from app import table_amount_sign
+    from app.services import imports
+    raw = workbook(ORPHAN_ROWS, EVENT_ROWS)
     with monkeypatch.context() as previous:
-        previous.setattr(table_import, "_potential_tiers", lambda _rows: ({}, {}))
-        old = preview(client, historical, workbook(ORPHAN_ROWS, EVENT_ROWS), "old.xlsx")
-    assert old["table_summary"]["profile"] == "funds-trace-table-v71"
-    frozen_job = complete(client, historical, cold_repreview(client, historical, old))
+        previous.setitem(imports._READING_GATES, table_amount_sign.RECEIPT_KEY, (29, table_amount_sign.REPREVIEW))
+        with monkeypatch.context() as predecessor:
+            predecessor.setattr(table_import, "_potential_tiers", lambda _rows: ({}, {}))
+            old = preview(client, historical, raw, "old.xlsx")
+        assert old["table_summary"]["profile"] == "funds-trace-table-v71"
+        replay = cold_repreview(client, historical, old)
+    from app import db
+    [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [old["import_id"]])
+    assert json.loads(stored["request_json"])["_readings"]["amount_sign"] == 29
+    frozen_job = complete(client, historical, replay)
     assert frozen_job["stage"] == "done" and frozen_job["result"]["ok"] == 4, frozen_job
     assert {row["amount"] for row in ok(client.get(case_url(historical) + "/flows"))["items"]} == {
         "10.00", "20.00", "43.21", "301.00"}
+    assert client.get(case_url(historical) + f"/sources/{old['import_id']}/file").content == raw
+    records = journal(client, historical, old)
+    assert {key for key, record in records.items() if record["flow_id"] is not None} == {
+        ("worksheets/0001", 2), ("worksheets/0001", 5), ("worksheets/0001", 7), ("worksheets/0002", 2)}
+
+    # The historical profile alone cannot authorize a changed reading.
+    unmarked = make_case("Synthetic unversioned event workbook")
+    with monkeypatch.context() as previous:
+        previous.delitem(imports._READING_GATES, table_amount_sign.RECEIPT_KEY)
+        with monkeypatch.context() as predecessor:
+            predecessor.setattr(table_import, "_potential_tiers", lambda _rows: ({}, {}))
+            uncertain = preview(client, unmarked, raw, "old.xlsx")
+        replay = cold_repreview(client, unmarked, uncertain)
+    refused = complete(client, unmarked, replay)
+    assert (refused["stage"], refused["error_code"]) == ("error", "amount_sign_repreview")
+    assert ok(client.get(case_url(unmarked) + "/flows"))["items"] == []
 
 
 @pytest.mark.parametrize(("rows", "version", "expected"), [
@@ -402,17 +431,33 @@ def test_mixed_direction_cold_replay_coordinates_package_and_withdrawal(database
 def test_old_ready_and_historical_support_survive_new_orphan_assessment(client, make_case, monkeypatch):
     case = make_case()
     raw = workbook(ORPHAN_ROWS)
-    with monkeypatch.context() as predecessor:
-        predecessor.setattr(table_import, "_potential_tiers", lambda _rows: ({}, {}))
-        old = preview(client, case, raw, "old.xlsx")
-    assert old["table_summary"]["profile"] == "funds-trace-table-v69"
-    import_preview_cache.discard()
-    route = import_url(case, old)
-    cold_old = ok(client.post(route + "/preview", json={"mode": old["mode"], "mapping": old["mapping"]}))
-    assert cold_old["table_summary"] == old["table_summary"] and cold_old["table_summary"]["accepted"] == 3
-    import_preview_cache.discard()
-    old_job = complete(client, case, cold_old)
+    # This ready session predates the second-table vocabulary in v25. Disabling
+    # the clock helper alone leaves the later unit and heading grammar active,
+    # a combination that never belonged to a saved reading.
+    from app.services import imports, upgrade_reread
+    version = 24
+    previous = "table-structure-reading-v24"
+    grammar = table_structure_reading.reading
+    with monkeypatch.context() as reading:
+        reading.setattr(table_structure_reading, "reading",
+                        lambda enabled, *a, **kw: grammar(version if enabled is True else enabled, *a, **kw))
+        reading.setattr(table_structure_reading, "POLICY", previous)
+        reading.setattr(upgrade_reread, "REREAD_GENERATION", 88)
+        reading.setitem(imports._READING_GATES, table_structure_reading.RECEIPT_KEY,
+                        (version, table_structure_reading.REPREVIEW))
+        with monkeypatch.context() as predecessor:
+            predecessor.setattr(table_import, "_potential_tiers", lambda _rows: ({}, {}))
+            old = preview(client, case, raw, "old.xlsx")
+        assert old["table_summary"]["profile"] == "funds-trace-table-v69"
+        import_preview_cache.discard()
+        route = import_url(case, old)
+        cold_old = ok(client.post(route + "/preview", json={"mode": old["mode"], "mapping": old["mapping"]}))
+        assert cold_old["table_summary"] == old["table_summary"] and cold_old["table_summary"]["accepted"] == 3
+        import_preview_cache.discard()
+        old_job = complete(client, case, cold_old)
     assert old_job["stage"] == "done" and old_job["result"]["ok"] == 3
+    assert old_job["result"]["readings"]["table_structure"] == previous
+    assert {row["amount"] for row in ok(client.get(case_url(case) + "/flows"))["items"]} == {"10.00", "20.00", "301.00"}
 
     new = preview(client, case, raw, "new.xlsx")
     assert new["table_summary"]["profile"] == "funds-trace-table-v94"

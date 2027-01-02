@@ -271,6 +271,11 @@
 .funds-trace .ft-column-choice { display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-height:24px; white-space:normal; }
 .funds-trace .ft-mapping-scroll td:nth-child(2) .ft-column-choice { justify-content:center; }
 .funds-trace .ft-column-choice label { display:inline-flex; align-items:center; min-height:24px; cursor:pointer; }
+.funds-trace .ft-column-values { display:grid; gap:2px; margin:4px 0 0; padding:0; list-style:none; font-size:12px; color:var(--ft-muted); }
+.funds-trace .ft-column-values li { display:flex; justify-content:center; gap:8px; min-width:0; }
+.funds-trace .ft-column-values li > span:first-child { flex:none; }
+.funds-trace .ft-column-values .ft-cell-value { overflow-wrap:anywhere; white-space:normal; color:var(--ft-text); }
+.funds-trace .ft-mapping-scroll tr:has(.ft-column-values) > td { vertical-align:top; }
 .funds-trace .ft-column-pending::before { content:""; display:inline-block; flex:none; width:7px; height:7px; border-radius:50%; background:var(--ft-warning); }
 .funds-trace .ft-column-thinking { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }
 .funds-trace .ft-column-thinking > i { width:6px; height:6px; border-radius:50%; background:var(--ft-blue); opacity:.55; }
@@ -318,6 +323,7 @@
 .funds-trace .ft-row-issue { display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; vertical-align:middle; margin:0 6px 0 0; padding:0; border:0; background:transparent; color:var(--ft-warning); cursor:pointer; }
 .funds-trace .ft-row-issue .ft-icon { width:18px; height:18px; }
 .funds-trace .ft-row-disposition { margin-left:6px; color:var(--ft-muted); font-size:11px; }
+.funds-trace button.ft-row-disposition { padding:0; border:0; background:none; cursor:pointer; text-decoration:underline dotted; text-underline-offset:3px; }
 .funds-trace .ft-review-scroll tbody tr[data-review="true"] { background:color-mix(in srgb,var(--ft-warning) 3%,transparent); }
 .funds-trace .ft-review-scroll :is(th,td):first-child { position:sticky; left:0; z-index:2; background:var(--funds-grid-body,var(--surface)); box-shadow:1px 0 var(--ft-line); }
 .funds-trace .ft-review-scroll thead th:first-child { z-index:3; background:var(--funds-grid-header,var(--surface-table-header)); }
@@ -330,6 +336,7 @@
 .funds-trace .ft-review-pending > span { inline-size:180px; block-size:7px; border-radius:4px; background:var(--ft-line); }
 .funds-trace .ft-review-pending > span:last-child { inline-size:126px; }
 .funds-trace .ft-review-section > .ft-review-source-error { flex:none; margin-top:4px; color:var(--ft-muted); font-size:12px; }
+.funds-trace .ft-review-section > .ft-review-settling { display:flex; align-items:center; gap:8px; flex:none; margin:6px 0 0; font-size:12px; }
 .funds-trace .ft-review-pagination { display:flex; flex:none; justify-content:flex-end; gap:16px; min-height:26px; align-items:center; font-size:12px; font-variant-numeric:tabular-nums; color:var(--ft-muted); }
 .funds-trace .ft-review-pagination :disabled { opacity:.4; cursor:default; }
 .funds-trace .ft-full-summary :is(p,li) { margin-top:8px; color:var(--ft-muted); overflow-wrap:anywhere; }
@@ -394,6 +401,7 @@
 .funds-trace .ft-withdraw-target small { color:var(--ft-muted); font-size:12px; }
 .funds-trace .ft-withdraw-content p { margin:0; font-size:13px; line-height:1.5; }
 .funds-trace .ft-withdraw-impact { color:var(--ft-muted); }
+.funds-trace .ft-withdraw-impact:empty { margin-top:-12px; }
 .funds-trace .ft-withdraw-content [role="alert"] { color:var(--ft-danger); }
 .funds-trace .ft-withdraw-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
 .funds-trace .ft-withdraw-actions > button { width:auto; min-height:36px; padding-inline:12px; }

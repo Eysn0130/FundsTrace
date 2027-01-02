@@ -48,7 +48,7 @@ def test_validate_refuses_unsupported_sources(name, data):
         materials.validate(name, data)
 
 
-def test_xlsx_keeps_cells_leading_zeros_and_refuses_formulas():
+def test_xlsx_keeps_cells_and_leading_zeros():
     from openpyxl import Workbook
 
     def book(extra=None):
@@ -69,10 +69,15 @@ def test_xlsx_keeps_cells_leading_zeros_and_refuses_formulas():
     row = next(b for b in blocks if b["where"] == "补件 · 第 2 行")
     assert {"coordinate": "A2", "value": "000872"} in row["cells"]
     with pytest.raises(ValueError, match="Formula"):
-        materials.prepare("sheet.xlsx", book(lambda s: s.__setitem__("E2", "=D2*2")))
+        materials.prepare("sheet.xlsx", book(lambda s: s.__setitem__("E2", "=D2*2")), reader=1)
     rounded = book(lambda s: (s.__setitem__("D3", 1.005), setattr(s["D3"], "number_format", "0.00")))
     with pytest.raises(ValueError, match="round"):
-        materials.prepare("sheet.xlsx", rounded)
+        materials.prepare("sheet.xlsx", rounded, reader=1)
+    # The current reading keeps the workbook and says which cell has no saved result.
+    unread = []
+    blocks = materials.prepare("sheet.xlsx", book(lambda s: s.__setitem__("E2", "=D2*2")), unread=unread)[2]
+    assert "D2　8600.00 | E2　（未读出：" in blocks[1]["text"] and unread == ["公式单元格 1 处（补件 E2）"]
+    assert materials.prepare("sheet.xlsx", rounded)[2][-1]["text"] == "D3　1.01（存储值 1.005）"
 
 
 @pytest.mark.skipif(not has("docx"), reason="python-docx is not installed")
@@ -187,3 +192,47 @@ def test_pdf_without_text_reports_ocr_unavailable_off_windows():
     result = intake.parse_batch([{"name": "scan.pdf", "data": base64.b64encode(data).decode()}])
     assert result == [{"error": intake.reason(ValueError("Windows OCR unavailable"), ".pdf")}]
     assert "识别" in result[0]["error"]
+
+
+def test_source_staging_never_extends_the_verified_target_name(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    _, content = FIRST
+    identity = sha256(content).hexdigest()
+    target = tmp_path / "originals" / identity
+    replace = materials.os.replace
+    seen = []
+
+    def checked(source, destination):
+        source, destination = Path(source), Path(destination)
+        assert source.parent == destination.parent == target.parent
+        assert len(source.name) <= len(identity) and destination == target
+        assert source.read_bytes() == content
+        seen.append(source.name)
+        replace(source, destination)
+
+    monkeypatch.setattr(materials.os, "replace", checked)
+    materials.save_original(tmp_path, identity, content)
+    assert seen and list(target.parent.iterdir()) == [target]
+    assert materials.read_original(tmp_path, {"sha256": identity}) == content
+
+
+def test_interrupted_wiki_save_preserves_other_artifacts_and_the_original(tmp_path, monkeypatch):
+    _, content = FIRST
+    identity = sha256(content).hexdigest()
+    root = tmp_path / "originals"
+    root.mkdir()
+    existing = root / identity
+    existing.write_bytes(b"synthetic prior edition")
+    other = root / ".partial"
+    other.write_bytes(b"unrelated synthetic file")
+
+    def interrupted(*args):
+        raise OSError("simulated failure before replacement")
+
+    monkeypatch.setattr(materials.os, "replace", interrupted)
+    with pytest.raises(OSError, match="simulated failure"):
+        materials.save_original(tmp_path, identity, content)
+    assert sorted(root.iterdir()) == sorted([existing, other])
+    assert existing.read_bytes() == b"synthetic prior edition"
+    assert other.read_bytes() == b"unrelated synthetic file"

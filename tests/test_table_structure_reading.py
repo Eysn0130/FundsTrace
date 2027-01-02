@@ -16,6 +16,7 @@ from openpyxl import Workbook
 import pytest
 
 from app import case_packages, identity_complement, table_import, table_structure_reading
+from package_formats import uncelled, without_cells
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 
@@ -430,9 +431,10 @@ HEADER_SYNONYMS = [(1, name) for name in ("主账号", "账户账号", "支付�
     [(0, name) for name in ("入账日期", "入账时间", "会计日期", "交易日", "受理时间", "处理时间", "记账日期", "记账时间",
                             "TXN_DATE")] + \
     [(6, name) for name in ("发生额", "人民币金额", "TRX_AMT")] + [(5, name) for name in ("资金流向", "进出标志", "DR_CR")] + \
-    [(3, name) for name in ("收/付方账号", "对方账户账号", "CPTY_ACCT")] + \
+    [(3, name) for name in ("对方账户账号", "CPTY_ACCT")] + \
     [(4, name) for name in ("收/付方名称", "对方账户名", "对方帐户名称")] + \
     [(7, "货币代号"), (8, "交易说明"), (9, "对方开户机构"), (10, "交易订单号")]
+# 收/付方账号 may hold either side, so it is suggested and never read (test_payer_and_payee_heading; ruling of 2026-12-29).
 # A posting, acceptance or processing time alone is read as the day (P1).
 DATE_ONLY_HEADINGS = {"入账日期", "入账时间", "会计日期", "受理时间", "处理时间", "记账日期", "记账时间"}
 
@@ -1277,10 +1279,10 @@ def test_a_committed_source_records_its_reading_through_a_package_round_trip(cli
     expected = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY,
                 table_import.CELL_READING_RECEIPT_KEY: table_import.cell_reading_policy(table_import.CELL_READING_VERSION),
                 "posting_identity": import_posting_overlap.POSTING_IDENTITY_READING,
-                "amount_sign": "amount-sign-reading-v12",
+                "amount_sign": "amount-sign-reading-v35",
                 # The balance column was read by the balance reading (T3).
                 table_import.BALANCE_READING_RECEIPT_KEY: table_import.BALANCE_READING,
-                "unit_statement": "unit-statement-reading-v3"}
+                "unit_statement": "unit-statement-reading-v11"}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     page = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records").json()
     assert page["readings"] == expected
@@ -1357,12 +1359,13 @@ def test_a_package_carrying_source_readings_is_format_10_and_older_ones_restore(
     complete(client, case, preview(client, case, lines(HEAD, *ROWS)))
     archive = client.get(f"/api/cases/{case}/export").content
     meta = package_meta(archive)
-    assert (meta["format"], meta["base_format"], meta["layers"]) == (case_packages.READINGS_FORMAT, 6, ["readings"]), meta
+    assert (*uncelled(meta), meta["base_format"]) == (case_packages.READINGS_FORMAT, ["readings"], 6), meta
     # Without the readings column the same case exports its former format and
     # restores sources that record no reading.
     former = make_case("former")
     complete(client, former, preview(client, former, lines(HEAD, *ROWS)))
     database.x("update import_sources set readings_json=null where case_id=?", [former])
+    database.x("delete from import_identity_cells where case_id=?", [former])
     old_archive = client.get(f"/api/cases/{former}/export").content
     assert package_meta(old_archive)["format"] == 6 and "base_format" not in package_meta(old_archive)
     restored = client.post("/api/cases/import", files={"file": ("old.fundcase", old_archive)})
@@ -1370,7 +1373,7 @@ def test_a_package_carrying_source_readings_is_format_10_and_older_ones_restore(
     assert [row["readings_json"] for row in database.q(
         "select readings_json from import_sources where case_id=?", [restored.json()["case_id"]])] == [None]
     # The column and the format go together; a newer format is named as such.
-    for payload, message in ((rewritten_meta(archive, format=6, base_format=None, layers=None), "来源读法列须随读法层声明提供"),
+    for payload, message in ((rewritten_meta(without_cells(archive), format=6, base_format=None, layers=None), "来源读法列须随读法层声明提供"),
                              (rewritten_meta(old_archive, format=10, base_format=6, layers=["readings"]),
                               "来源读法列须随读法层声明提供"),
                              (rewritten_meta(old_archive, format=10, base_format=6), "格式 10 须声明所带的层"),
@@ -1428,8 +1431,8 @@ def test_r2_a_former_session_the_reading_cannot_parse_needs_a_new_preview(client
     current = table_structure_reading.reading
 
     @contextmanager
-    def former(enabled, source_name="", fixed=None):
-        with current(False, source_name):
+    def former(enabled, source_name="", fixed=None, days=False, *, reversal_spelling=None):
+        with current(False, source_name, reversal_spelling=False):
             yield
 
     case = make_case()
@@ -1497,7 +1500,7 @@ def test_r2_each_declared_layer_is_checked_on_its_own(client, make_case):
     """A package declares its layers; each brings its own tables or column, at or above its format number."""
     case = make_case()
     complete(client, case, preview(client, case, lines(HEAD, *ROWS)))
-    archive = client.get(f"/api/cases/{case}/export").content
+    archive = without_cells(client.get(f"/api/cases/{case}/export").content)
     for payload, message in ((rewritten_meta(archive, layers=["readings", "synthetic"]), "案件包声明的层无效或高于其格式号"),
                              (rewritten_meta(archive, format=9), "案件包声明的层无效或高于其格式号"),
                              (rewritten_meta(archive, base_format=None), "格式 10 缺少有效的基础格式"),

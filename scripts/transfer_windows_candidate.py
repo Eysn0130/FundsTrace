@@ -20,7 +20,7 @@ if __package__:
     from .release_evidence import (HOST_ICONS, HOST_REPORT, llama_declaration, required_host_files,
                                    validate_host_report, verify_llama_receipt)
     from .build_desktop_backend import SOURCE_DOCUMENT_NAMES
-    from .release_evidence import prepare_evidence, verify_evidence, standard_evidence_files, fresh_declaration, fresh_evidence_files
+    from .release_evidence import prepare_evidence, verify_evidence, standard_evidence_files, fresh_declaration, fresh_evidence_files, update_declaration, update_evidence_files
     from .upgrade_baseline import (GRAPH_CHECKS, STARTUP_CLOSE_CHECKS, dual_library, parse_baseline, same_identity,
                                    valid_startup_close_diagnostic, validate_installer_identity, validate_upgrade_checks)
 else:
@@ -28,7 +28,7 @@ else:
     from release_evidence import (HOST_ICONS, HOST_REPORT, llama_declaration, required_host_files,
                                   validate_host_report, verify_llama_receipt)
     from build_desktop_backend import SOURCE_DOCUMENT_NAMES
-    from release_evidence import prepare_evidence, verify_evidence, standard_evidence_files, fresh_declaration, fresh_evidence_files
+    from release_evidence import prepare_evidence, verify_evidence, standard_evidence_files, fresh_declaration, fresh_evidence_files, update_declaration, update_evidence_files
     from upgrade_baseline import (GRAPH_CHECKS, STARTUP_CLOSE_CHECKS, dual_library, parse_baseline, same_identity,
                                   valid_startup_close_diagnostic, validate_installer_identity, validate_upgrade_checks)
 
@@ -377,6 +377,7 @@ def verify_host_report(host, version, package, source_file):
     main_source = source_file("main.cjs")
     # The model download module also loads its reviewed manifest at startup.
     for binding, modules in ((b"appearance", ("appearance.cjs",)), (b"sourceCopies", ("source-copies.cjs",)),
+                             (b"scratchFolder", ("scratch.cjs",)),
                              (b"models", ("models.cjs", "model-manifest.json"))):
         pattern = (
             rb"(?m)^[ \t]*const[ \t]+%s[ \t]*=[ \t]*"
@@ -583,6 +584,14 @@ def main():
             fresh_zip = base / "fresh-user-compatibility.zip"
             standard_archive(fresh, fresh_zip, fresh_evidence_files(
                 candidate, args.tag, data(fresh / "native-installed-app-smoke.json")))
+        update_zip = None
+        if update_declaration(candidate, args.tag):
+            update = base / "update-user"
+            verify_startup_close_report(data(update / "native-installer-smoke.json"), args.tag[1:])
+            images = {file.name for file in update.glob("native-production-update.update-*.png")}
+            update_zip = base / "update-user-compatibility.zip"
+            standard_archive(update, update_zip, update_evidence_files(
+                candidate, args.tag, data(update / "native-installed-app-smoke.json"), images))
         summary = {"schemaVersion": 1, "status": "passed", "sourceCommit": source,
             "installerUpgradeFrom": prior_version,
             "sourceRun": args.run_id, "tag": args.tag, "installer": expected,
@@ -596,6 +605,8 @@ def main():
             summary["sourceAttempt"] = origin["sourceAttempt"]
         if fresh_zip is not None:
             summary["freshUserArchiveSha256"] = digest(fresh_zip)
+        if update_zip is not None:
+            summary["updateUserArchiveSha256"] = digest(update_zip)
         summary_path = base / "release-verification.json"
         summary_path.write_text(json.dumps(summary, indent=2) + "\n")
         with tempfile.TemporaryDirectory(prefix="fundstrace-evidence-") as evidence_temporary:

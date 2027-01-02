@@ -5,7 +5,7 @@ name: Background review host
 # drives the real gate and the real host. Synthetic inputs only.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'train/**']
     paths:
       - app/services/official_review_*.py
       - app/services/review_isolation_win.py

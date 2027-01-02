@@ -6,7 +6,7 @@
 <link rel="icon" href="/static/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" href="/static/favicon-32.png" sizes="32x32">
 <title>循迹 FundsTrace · 资金流水追踪与关联分析</title>
-<link rel="stylesheet" href="/static/style.css?v=hover-9-asking-dot-1">
+<link rel="stylesheet" href="/static/style.css?v=original-overview-trace-3">
 <link rel="stylesheet" href="/static/desktop-updates.css">
 <link rel="stylesheet" href="/static/desktop-models.css">
 <link rel="stylesheet" href="/static/navigation.css?v=canvas-panes-1">
@@ -454,6 +454,7 @@
   <section id="canvasWrap">
     <div class="graph-status-stack">
       <div id="graphLayoutStatus" role="status" aria-live="polite" hidden></div>
+      <div id="canvasCommandStatus" role="status" aria-live="polite" hidden></div>
       <div id="graphLedgerSummary" role="status"></div>
     </div>
     <div id="graphContainer" tabindex="0" role="region" aria-label="关系图谱" aria-describedby="graphSelectionHelp" aria-keyshortcuts="Control+a Meta+a Delete Backspace Control+z Meta+z"></div>
@@ -540,7 +541,7 @@
       <div class="case-action-list">
         <button class="btn case-action-row" id="btnNewCase" type="button"><span class="case-action-icon" style="--case-action-mask:url('/static/ui-icons/file-plus.svg')" aria-hidden="true"></span><span class="case-action-copy"><span class="case-action-title">新建案件</span><span class="case-action-description">创建空白案件，开始新的分析。</span></span><img class="ui-icon case-action-chevron" src="/static/ui-icons/chevron-right.svg" alt=""></button>
         <button class="btn case-action-row" id="btnImportCase" type="button"><span class="case-action-icon" style="--case-action-mask:url('/static/ui-icons/upload.svg')" aria-hidden="true"></span><span class="case-action-copy"><span class="case-action-title">导入案件包</span><span class="case-action-description">导入为新案件，不影响当前案件。</span></span><img class="ui-icon case-action-chevron" src="/static/ui-icons/chevron-right.svg" alt=""></button>
-        <button class="btn case-action-row case-action-export" id="btnExportCase" type="button"><span class="case-action-icon" style="--case-action-mask:url('/static/ui-icons/file-export.svg')" aria-hidden="true"></span><span class="case-action-copy"><span class="case-action-title">导出案件包</span><span class="case-action-description">完整案件与已保存画布（不含原始上传文件和知识库），导出为 .fundcase 格式。</span></span><img class="ui-icon case-action-chevron" src="/static/ui-icons/chevron-right.svg" alt=""></button>
+        <button class="btn case-action-row case-action-export" id="btnExportCase" type="button"><span class="case-action-icon" style="--case-action-mask:url('/static/ui-icons/file-export.svg')" aria-hidden="true"></span><span class="case-action-copy"><span class="case-action-title">导出案件包</span><span class="case-action-description">完整案件与各画布（不含原始上传文件和知识库），导出为 .fundcase 格式。</span></span><img class="ui-icon case-action-chevron" src="/static/ui-icons/chevron-right.svg" alt=""></button>
       </div>
     </section>
     <section id="caseDetail" class="case-detail" hidden>
@@ -680,7 +681,7 @@
         <input type="color" id="annotationColor" value="#e3a12b">
       </label>
     </div>
-    <p id="annotationHint" class="toolbar-form-hint">支持多行：直接回车换行（最多 6 行 / 200 字）。标注贴着节点，拖动节点时一起移动；按住标注可以微调位置，随画布保存。</p>
+    <p id="annotationHint" class="toolbar-form-hint">支持多行：直接回车换行（最多 6 行 / 200 字）。标注贴着节点，拖动节点时一起移动；按住标注可以微调位置。标注自动保存在本案件的这张画布中。</p>
     <footer><button class="btn" id="annotationCancel" type="button">取消</button><button class="btn" id="annotationDelete" type="button" disabled>删除标注</button><button class="btn primary" id="annotationSave" type="submit">保存标注</button></footer>
   </form>
 </dialog><div id="canvasActions" class="toolbar-menu" role="menu" aria-label="画布管理" hidden inert>
@@ -769,7 +770,7 @@
       <div id="ctxDetailContent" class="context-original" tabindex="0" role="region" aria-label="原件及原始字段"></div>
     </section>
     <footer class="context-footer">
-      <div class="context-selection"><span id="ctxTotal">共 0 条记录，</span><span id="ctxSelected">已选 0 条</span><span class="sr-only" id="ctxTrackedCount">已上图 0 条记录</span><span id="ctxTrackStatus" class="workflow-status" role="status" aria-live="polite"></span></div>
+      <div class="context-selection"><span id="ctxTotal">共 0 条记录，</span><span id="ctxSelected">已选 0 条</span><span class="sr-only" id="ctxTrackedCount">已上图 0 条记录</span><span id="ctxTrackStatus" class="workflow-status" role="status" aria-live="polite"></span><span id="ctxAnswerStatus" class="workflow-status" role="status" aria-live="polite"></span></div>
       <div class="context-actions"><button class="btn" id="ctxCancel" type="button">取消</button><button class="btn primary" id="ctxTrack" type="button" disabled><span id="ctxTrackLabel">加入图谱</span></button></div>
     </footer>
   </section>
@@ -828,7 +829,7 @@
   <button type="button" class="btn small" id="investigationKeep" aria-describedby="investigationFrame">应用此帧</button>
   <button type="button" class="btn small" id="investigationStop">结束预览</button>
 </section>
-<script src="/static/money.js?v=1"></script>
+<script src="/static/money.js?v=2"></script>
 <script src="/static/graph-layout.js?v=clear-amounts-1"></script>
 <script src="/static/graph-layout-quality.js?v=directed-1"></script>
 <script src="/static/graph-layout-motion.js?v=directed-1"></script>
@@ -846,7 +847,8 @@
 <script src="/static/graph-relations.js?v=relation-filter-1"></script>
 <script src="/static/graph-presentation.js?v=canvas-investigation-1"></script>
 <script src="/static/graph-label-geometry.js?v=scene-15-line-shape-1"></script>
-<script src="/static/table-scroll.js?v=1"></script>
+<script src="/static/table-scroll.js?v=2"></script>
+<script src="/static/original-table.js?v=2"></script>
 <script src="/static/graph-export-geometry.js?v=large-graph-3"></script>
 <script src="/static/case-workspace.js?v=case-management-1"></script>
 <script src="/static/toolbar-menu.js?v=tools300-relation-filter-1"></script>
@@ -861,21 +863,22 @@
 <script src="/static/main-accounts.js?v=1"></script>
 <script src="/static/main-accounts-view.js?v=neighborhood-search-1"></script>
 <script src="/static/workspace-drafts.js?v=directed-1"></script>
-<script src="/static/principal-analysis.js?v=2"></script>
-    <script src="/static/app.js?v=ledger-end-asking-dot-1"></script>
+<script src="/static/principal-analysis.js?v=4"></script>
+    <script src="/static/app.js?v=canvas-drafts-1"></script>
 <script src="/static/canvas-history.js?v=scene-13"></script>
-<script src="/static/canvas-editor.js?v=directed-asking-dot-2"></script>
+<script src="/static/canvas-editor.js?v=canvas-drafts-1"></script>
 <script src="/static/table-workspace.js?v=large-graph-3-canvas-panes-3"></script>
-<script src="/static/workspace-session.js?v=directed-1"></script>
+<script src="/static/workspace-session.js?v=canvas-drafts-1"></script>
+<script src="/static/canvas-drafts.js?v=1"></script>
 <script src="/static/account-workspace.js"></script>
 <script src="/static/feedback-dialogs.js"></script>
 <script src="/static/feedback-workspace.js"></script>
-<script src="/static/app-navigation.js?v=canvas-panes-1"></script>
+<script src="/static/app-navigation.js?v=original-overview-1"></script>
 <script src="/static/ui-dialogs.js?v=export-workspace-1"></script>
 <script src="/static/unified-import.js"></script>
 <script src="/static/workflow-ui.js?v=multi-import-1"></script>
 <script src="/static/import-workflow.js"></script>
-<script src="/static/canvas-investigation.js?v=playback-frames-1"></script>
+<script src="/static/canvas-investigation.js?v=playback-frames-2"></script>
 <script src="/static/ribbon-commands.js?v=large-graph-3-tools-5"></script>
 <script src="/static/graph-radial-menu.js?v=interaction-4"></script>
 <script src="/static/ribbon.js?v=tools-300-1"></script>

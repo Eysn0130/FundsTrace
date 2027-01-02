@@ -32,6 +32,28 @@ def _limit(text):
     return _STATED.search(_DENIED.sub(lambda match: "。" * len(match[0]), text))
 
 
+# Whole answers of a query. No word of a list begins with, or is made of, others of it: a long text is read once.
+_WHOSE = r"(?:该|此|本|所查|查询|当前|指定|交易|账户|帐户|账号|帐号|账卡号|卡号|卡|客户|证件号码|证件号|证件|时间段|时间|时段|期间|区间|日期|条件|范围|内|下|在|中|的)*"
+_WHAT = r"(?:相关|有关|符合|满足|对应|任何|此|该|的|条件|查询结果|交易|账户|帐户|账号|帐号|卡号|明细|流水|记录|数据|结果|信息|客户)*"
+_NOTHING = re.compile(rf"{_WHOSE}(?:成功|完成|结果)?(?:无|没有|未查询到|未查到|未查找到|未找到|未检索到|未发生|查无|(?<=查询)不到|查不到)(?=.){_WHAT}|{_WHOSE}不存在")
+_FAILED = re.compile(r"(?:交易|查询|请求|调用|反馈|返回)+失败(?:[:：].*)?")
+# Words that may mean a part of the rows.
+_PART = re.compile(r"[部仅只超限截缺漏余页条笔批第近]|分段|过多|过大|不全|不完整|不齐|未全|中断|还有|其他|历史|柜台|最后")
+_MAX_ANSWER = 120
+
+
+def answer(text):
+    """What the bank says of a whole query: "nothing" found, or that it "failed", which gave no rows either but may
+    have been about another card of the same account. None for any other wording: it may stand for rows left out."""
+    text = re.sub(r"[\s。.!！,，;；]", "", text)
+    if len(text) > _MAX_ANSWER or _PART.search(text):
+        return None
+    if _NOTHING.fullmatch(text):
+        return "nothing"
+    # 交易失败 alone, or for want of money, tells of a payment.
+    return "failed" if ("查询" in text or "调用" in text) and _FAILED.fullmatch(text) else None
+
+
 def stated(text):
     return _limit(text) is not None
 

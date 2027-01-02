@@ -214,7 +214,8 @@ def test_the_reasons_are_registered():
 def test_host_tools_bind_the_question_and_refuse_targets_outside_it(tools):
     found, schemas, reads = tools
     offered = as_review_tools(found, {**schemas, "compare_columns": None}, BINDING)
-    assert [tool.name for tool in offered] == ["column_profile", "declarations", "direction_balance"]
+    assert [tool.name for tool in offered] == ["column_profile", "declarations", "direction_balance", "value_places",
+                                               "number_run"]
     profile = offered[0]
     assert profile.input_schema == schemas["column_profile"] and profile.description
     text, summary = profile.run({"column": 5})
@@ -296,14 +297,15 @@ def test_looks_that_run_out_still_answer_and_a_short_summary_lists_every_place(t
     assert "cited_total" not in summary and summary["cited"]
 
 
-def test_a_summary_too_large_without_places_fails_the_tool():
+def test_a_summary_too_large_without_places_counts_the_figures_it_drops():
+    # It used to fail the tool, and with it the review (tests/test_review_failed_call.py has the import case).
     big = evidence.Finding("x", {f"n{i}": i for i in range(200)}, (), False)
     tool = evidence.Tool(300, lambda binding, target: big, "大", {"type": "object", "additionalProperties": False,
                                                                  "required": [], "properties": {}})
     [offered] = as_review_tools({"big": tool}, {"big": tool.target_schema}, {})
-    with pytest.raises(ReviewToolFailure) as failed:
-        offered.run({})
-    assert failed.value.args == ("summary_too_large",)
+    text, summary = offered.run({})
+    assert text == "x" and summary["numbers_total"] == 200 and 0 < len(summary["numbers"]) < 200
+    assert len(json.dumps(summary, ensure_ascii=True).encode()) <= investigate.SUMMARY_BYTES
 
 
 def test_without_the_programs_word_the_answer_stays_with_a_first_answer_or_abstains(tools):
@@ -377,3 +379,16 @@ def test_gateway_interruption_only_reports_timeout_when_the_deadline_has_expired
     assert _run(host, tools, fixed("declarations")).reason == "investigation_interrupted"
     host.deadline = 0
     assert _run(host, tools, fixed("declarations")).reason == "investigation_timeout"
+
+
+@pytest.mark.parametrize("cells,whole", [(20, True), (60, False)])
+def test_a_reading_of_many_cells_still_lists_every_one_where_they_fit(cells, whole):
+    from app.services.decisions import evidence
+
+    places = tuple(("S1", 1 + n % 2, n) for n in range(cells))
+    tool = evidence.Tool(300, lambda _binding, _target: evidence.OriginalCells("合成原格", {"present_cells": cells}, places, False), "读原格",
+                         {"type": "object", "additionalProperties": False, "required": [], "properties": {}})
+    summary = as_review_tools({"compare_cells": tool}, {"compare_cells": tool.target_schema}, BINDING)[0].run({})[1]
+    # The gate takes it for a reading of the original only then (`official_review_gateway._sent`).
+    assert (summary["original_cells"] == len(summary["cited"]) and "cited_total" not in summary) == whole
+    assert len(json.dumps(summary)) <= 1024

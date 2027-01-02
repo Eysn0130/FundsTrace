@@ -6,7 +6,7 @@ import { linkAbortSignal } from '../panel/cancellation';
 import { SourceFieldEvidence } from './SourceFieldEvidence';
 import { ImportDataPreview } from './ImportDataPreview';
 
-import { fieldNames } from './import-fields';
+import { fieldNames, headingWithoutMoney } from './import-fields';
 const feedbackReasons: Record<string, string> = {
   field_note_wrong_header_row: '说明指向数据行，请核对原表头位置',
   signed_leg_outside_scope: '符号说明仅适用于本方腿，此行保留待核',
@@ -60,16 +60,24 @@ const feedbackReasons: Record<string, string> = {
   conflicting_direction: '收付方向依据相互矛盾', conflicting_income_expense: '收入与支出同时非零',
   missing_identity: '缺少必要的本方或双边身份', conflicting_field: '同一字段的多个候选列不一致',
   overlap_number_unknown: '已登记的同一行缺少编号证据，无法判断是否同一笔，本行待核',
+  direction_answered_elsewhere: '同一笔的另一行已由用户指定相反的收付方向，本行待核',
+  repeat_check_unavailable: '本格式的原件尚不能核对是否重复计入，原件已保留，本行待核',
+  direction_balanced_elsewhere: '另一份文件里也有这一笔，两份的收付方向相反，本行待核',
   registered_original_unreadable: '已登记原件按其读法回读失败，无法与本行比对，本行待核',
   pdf_unverified: 'PDF 中的余额、小计或合计不能证明本行',
   row_width: '来源记录列数与表头不同', column_count_mismatch: '来源记录列数与表头不同',
   blank_record: '空白记录，未作为交易', preamble: '表头前说明，未作为交易',
   footer_note: '表尾说明行（打印时间、以下空白等），未作为交易',
   total_line_pending: '像合计行但金额与本页各行之和对不上，本页另有未计入的行，本行待核',
+  balance_line_pending: '像结余行或结转行，不能证明是一笔交易，本行待核',
   total_line: '合计行，未计入（金额与本页或同方向各行之和的核对见依据）',
   summary_row: '汇总行，未计入（与同一工作簿明细表当天同方向同币种各行之和相等）',
   row_group_part: '与同组首行合读为一笔交易的续行，不另计入',
   header_upper_row: '两行表头的上层，已与下层合读为字段名，未作为交易',
+  left_out_by_user: '由用户指定不计入',
+  reversal_pair: '冲正与被冲正的交易已配对，双方均不计入',
+  limit_change: '限额或额度调整记录，没有资金变动', instruction_receipt: '指令受理记录，不是交易',
+  tiered_header_parent: '多层表头的上层，未作为交易',
   failed_transaction: '来源明确标记交易未成功', unsafe_account_number: 'Excel数值账号可能已损失精度', own_identity_masked: '本方账号或卡号带遮蔽符', own_identity_zero: '本方账号或卡号全为零', own_identity_without_digits: '本方账号栏没有数字',
   currency_unit_conflict: '金额单位标注的币种与币种字段矛盾', unsupported_identity_format: 'Excel数字身份显示格式无法唯一解释',
   formula_value: '关键字段是未执行的公式，未推定计算结果',
@@ -89,6 +97,11 @@ export const feedbackReason = (reason: string) => feedbackReasons[reason] || '�
 export const originalPlace = (row: { source_row?: number | null; details?: Record<string, string> | null }) => row.details?.document_page
   ? `PDF 第 ${row.details.document_page} 页第 ${row.details.document_line} 笔` : `原始第 ${row.source_row} 行`;
 const feedbackRoles: Record<string, string> = { attachment: '未导入成员', transaction: '交易明细', account: '账户信息', client: '客户资料', subaccount: '子账户', address: '地址', phone: '联系方式', task: '查询任务', freeze: '冻结信息' };
+/** A reversal found while the table was read is stored as a non-transaction row with its own reason, one matched by
+ *  its marks as `cancelled`. The reader sees one number for both, and the other non-transaction rows without them. */
+const readReversals = (summary: TableSummaryData) => summary.reason_counts?.reversal_pair ?? 0;
+export const reversedCount = (summary: TableSummaryData) => (summary.cancelled ?? 0) + readReversals(summary);
+export const nonTransactionCount = (summary: TableSummaryData) => summary.non_transaction - readReversals(summary);
 export const unresolvedCount = (feedback: NonNullable<ImportPreview['feedback']>) => (feedback.unresolved ?? 0) + (feedback.review ?? 0);
 
 const mappingRoleNames: Record<string, string> = { source_slip_reference: '传票号', source_log_reference: '日志号', independent_voucher_type: '凭证种类' };
@@ -96,6 +109,7 @@ const mappingBasis: Record<string, string> = { exact_header_alias: '按完整表
   header_alias: '已识别', rule_verified: '已识别', model_verified: '已识别', model_agreed: '已识别',
   reading_header_alias: '按常见表头写法识别', paired_split_heading: '收入、支出两列表头成对识别',
   party_word_and_values: '列名写明对方，整列为多个对方账号',
+  either_way_heading_over_flags: '列名并列收入与支出，整列写的是收付标志',
   matched_query_account_name: '查询账号与本方账号逐行一致',
   query_condition_owner: '查询条件只有一个值，作为本方', own_account_above_header: '本方账号取自表头上方',
   own_account_in_name: '本方账号取自文件名或工作表名' };
@@ -104,12 +118,14 @@ export const mappingExplanation = (item: Record<string, string>, shown: (path: s
   /^[1-9]\d*$/.test(item.header_row) && /^[1-9]\d*$/.test(item.column_index) ? `表头第 ${item.header_row} 行第 ${item.column_index} 列` : '',
   item.time_format ? `时间格式：${item.time_format}` : '',
   item.unit && ['amount', 'balance', 'income_amt', 'expense_amt'].includes(item.field) ? `来源单位：${item.unit}` : '', item.unit_factor && ['amount', 'balance', 'income_amt', 'expense_amt'].includes(item.field) ? `金额单位换算系数：${item.unit_factor}` : '',
-  item.candidate_count ? `候选列：${item.candidate_count}` : '', Object.hasOwn(mappingBasis, item.basis) ? mappingBasis[item.basis] : '',
+  item.candidate_count ? `候选列：${item.candidate_count}` : '', item.decided_by === 'balance' ? '按余额变动识别' : Object.hasOwn(mappingBasis, item.basis) ? mappingBasis[item.basis] : '',
 ].filter(Boolean).join(' · ');
 const documentExplanation = (item: Record<string, unknown>, isAttachment: boolean, shown: (path: string) => string) => isAttachment ? `${shown(String(item.member_path))} · 附件原件已保留` : [
   item.member_path ? shown(String(item.member_path)) : '来源表格', item.sheet ? `工作表：${String(item.sheet)}` : '',
-  item.header_row != null ? `表头第 ${String(item.header_row)} 行` : '未能唯一识别表头',
+  item.header_row != null ? `表头第 ${String(item.header_row)} 行`
+    : headingWithoutMoney(item) ? `表头第 ${item.heading_without_money.row} 行` : '未能唯一识别表头',
   item.row_count != null ? `来源记录 ${String(item.row_count)} 条` : '',
+  item.pages_without_rows ? `第 ${String(item.pages_without_rows)} 页没有流水` : '',
 ].filter(Boolean).join(' · ');
 
 export function ResolutionSummary({ value, complete }: { value: NonNullable<ImportPreview['resolution']>; complete: boolean }) {
@@ -120,13 +136,13 @@ export function ResolutionSummary({ value, complete }: { value: NonNullable<Impo
   </section>;
 }
 
-/** The figures to hold against the bank's slip, each as the receipt stated it when the file was imported: nothing is
- *  added up or derived here. A part that is zero is left out; the parts are not forced to meet the number of original rows. */
+/** The figures to hold against the bank's slip, each as the receipt stated it when the file was imported: no
+ *  amount is added up or derived here, and reversals stand under their own name. A part that is zero is left out; the parts are not forced to meet the number of original rows. */
 export function ReconcileFigures({ summary, duplicates }: { summary: TableSummaryData; duplicates?: number }) {
   const totals = summary.currency_direction_totals;
   const sides = totals && typeof totals === 'object' ? Object.entries(totals).filter(([, value]) => value && typeof value === 'object') : [];
-  const parts: Array<[string, number | undefined]> = [['冲正', summary.cancelled], ['待判', summary.unresolved], ['无资金变动', summary.non_monetary],
-    ['非交易行', summary.non_transaction], ['辅助资料', summary.auxiliary]];
+  const parts: Array<[string, number | undefined]> = [['冲正', reversedCount(summary)], ['待判', summary.unresolved], ['无资金变动', summary.non_monetary],
+    ['非交易行', nonTransactionCount(summary)], ['辅助资料', summary.auxiliary]];
   // A currency stands under a side only where the receipt has an amount for it there. One whose rows name no side
   // at all has null for income and expense: it is listed under 未分方向 alone, never as a zero or a dash beside them.
   const money = (label: string, side: 'in' | 'out' | 'undirected') => {
@@ -147,6 +163,40 @@ export const memberFigures = (summary: TableSummaryData | null | undefined, memb
   summary && summary.members.length === 1 && summary.members[0].member_path === memberPath
     ? <ReconcileFigures summary={summary} duplicates={duplicates} /> : undefined;
 
+/** 「2 个文件、1 个工作表未导入」, or '' where everything was read. */
+export const unreadText = (files = 0, sheets = 0) => {
+  const parts = [[files, '文件'], [sheets, '工作表']].filter(([count]) => count).map(([count, name]) => `${count.toLocaleString('zh-CN')} 个${name}`);
+  return parts.length ? `${parts.join('、')}未导入` : '';
+};
+const isSheet = (memberPath: string) => /(^|\/)worksheets\/\d{4}$/.test(memberPath);
+/** How many of these members are sheets of a workbook that was read. */
+export const sheetsAmong = (members: { member_path: string }[]) => members.filter(member => isSheet(member.member_path)).length;
+
+/** A file or sheet that was not imported and why, as the receipt and the list of imports name it. */
+export const refusedMember = (summary: TableSummaryData, failure: NonNullable<TableSummaryData['member_failures']>[number]) =>
+  `未导入：${isSheet(failure.member_path) ? failure.reason
+    : `${summary.member_names?.[failure.member_path] ?? failure.member_path}（${failure.reason}）`}`;
+
+/** Where rows of a file or sheet wait because their own heading is not known, or a table beside the one read was left out. */
+export const unreadRegions = (summary: TableSummaryData) => (summary.unread_regions ?? []).map(region => {
+  const file = region.member_path.replace(/(^|\/)worksheets\/\d{4}$/, '');
+  const sheet = isSheet(region.member_path) ? summary.documents?.find(document => document.member_path === region.member_path)?.sheet : '';
+  const place = [file && (summary.members.length > 1 || file !== region.member_path) ? `${summary.member_names?.[file] ?? file} ` : '', sheet ? `工作表「${sheet}」` : ''].join('');
+  const rows = `未计入：${place}第 ${region.source_row} 行起 ${region.rows.toLocaleString('zh-CN')} 行`;
+  const [first, last] = region.columns ?? [];
+  return first ? `${rows}的第 ${first}${last !== first ? ` 至 ${last}` : ''} 列（可能是并排的另一张表）` : `${rows}（表头认不出）`;
+});
+
+/** The columns of a table that was read which no rule reads, as far as they may tell something of its payments. */
+export const unreadColumns = (summary: TableSummaryData) => (summary.documents ?? []).flatMap(document => {
+  const columns = (document.unread_columns ?? []) as { header_row: number; column: number; heading: string }[];
+  if (!columns.length) return [];
+  const path = String(document.member_path ?? ''), file = path.replace(/(^|\/)worksheets\/\d{4}$/, '');
+  const place = [file && summary.members.length > 1 ? `${summary.member_names?.[file] ?? file} ` : '', isSheet(path) && document.sheet ? `工作表「${document.sheet}」` : ''].join('');
+  const names = [...new Set(columns.map(({ column, heading }) => heading ? `「${heading}」` : `第 ${column} 列`))];
+  return [`未读取的列：${place}${names.slice(0, 12).join('、')}${names.length > 12 ? ` 等 ${names.length} 列` : ''}`];
+});
+
 export function TableSummary({ summary, complete = false, uncertain = false, duplicates }: { summary: TableSummaryData; complete?: boolean; uncertain?: boolean;
   /** Counted rows of this import that repeat one already held (in the case or earlier in the file), known once it is committed. */
   duplicates?: number }) {
@@ -158,18 +208,20 @@ export function TableSummary({ summary, complete = false, uncertain = false, dup
   // document always lists no columns: it is not a table and never takes this hint.
   const tables = documents.filter(document => !('pdf_status' in document) && document.role !== 'pdf');
   const headerless = summary.accepted === 0 && tables.length > 0 && tables.every(document =>
-    document.header_row == null && (!Array.isArray(document.columns) || document.columns.length === 0));
+    document.header_row == null && !headingWithoutMoney(document) && (!Array.isArray(document.columns) || document.columns.length === 0));
   return <section className="resume-summary" aria-label="表格自动识别与全量校验汇总">
     <p><strong>表格自动识别 · 全量校验</strong></p>
     <ReconcileFigures summary={summary} duplicates={duplicates} />
     {summary.accepted === 0 && (summary.documents_kept ?? 0) > 0 && <p role="status">已收下 {summary.documents_kept} 份资料，暂不能读取为流水。</p>}
     {headerless && <p role="note">未能识别表头行。请确认文件第一行是列名后重新导入。</p>}
-    {(summary.member_failures ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未导入的文件">{summary.member_failures!.map(failure => <li key={failure.member_path}>未导入：{/(^|\/)worksheets\/\d{4}$/.test(failure.member_path) ? failure.reason : `${shown(failure.member_path)}（${failure.reason}）`}{failure.detail && <span className="ft-member-failure-detail">读取提示：{failure.detail}</span>}</li>)}</ul>}
+    {(summary.member_failures ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未导入的文件">{summary.member_failures!.map(failure => <li key={failure.member_path}>{refusedMember(summary, failure)}{failure.detail && <span className="ft-member-failure-detail">读取提示：{failure.detail}</span>}</li>)}</ul>}
+    {(summary.unread_regions ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未计入的表">{unreadRegions(summary).map(text => <li key={text}>{text}</li>)}</ul>}
+    {unreadColumns(summary).length > 0 && <ul className="ft-member-failures" aria-label="未读取的列">{unreadColumns(summary).map(text => <li key={text}>{text}</li>)}</ul>}
     {(summary.question_counts?.total_line_question ?? 0) > 0 && <p role="note" className="ft-total-question">有 {summary.question_counts!.total_line_question} 行疑似合计但金额对不上，已按交易计入，请核对；逐行依据见来源追溯。</p>}
     {(summary.export_limit_suspects ?? []).length > 0 && <p role="note">有 {summary.export_limit_suspects!.length} 处流水行数恰为整千，疑似受平台导出上限截断，请核对是否还有后续明细。</p>}
     {(summary.reason_counts.unsupported_attachment ?? 0) > 0 && <p role="note">有 {summary.reason_counts.unsupported_attachment} 份附件格式尚未适配，已保留原件。每份按一个来源条目登记，内部交易数量与金额未知，不能将此结果理解为整个目录已完整解析。</p>}
     <p>{complete ? '自动处理已完成，未计入资金流水的记录已' : uncertain ? '处理结果待核实。未计入资金流水的记录按规则' : '未计入资金流水的记录按规则'}保留来源和原因，无需逐条确认；这些记录不参与金额、交易笔数和关系统计。</p>
-    {(summary.cancelled ?? 0) > 0 && <p>已配对记录保留来源和核验依据，双方退出有效资金统计；退款、退货或仅有负号的记录不据此排除。</p>}
+    {reversedCount(summary) > 0 && <p>已配对记录保留来源和核验依据，双方退出有效资金统计；退款、退货或仅有负号的记录不据此排除。</p>}
     {complete && (summary.excluded_flows ?? 0) > 0 && <p>本案有 {summary.excluded_flows} 条留存来源流水未计入有效统计。</p>}
     {summary.unresolved > 0 && <p role="note">分析仅使用可靠识别的有效流水，可能无法反映完整资金流向、金额和关联关系。未计入不代表金额为零或没有发生交易。</p>}
     {summary.accepted === 0 && <p>文件{complete ? '已处理' : '可保存处理结果'}，暂无可可靠计入的流水。</p>}
@@ -188,7 +240,7 @@ export function FeedbackSummary({ feedback, complete = false, uncertain = false 
   const examples = [...(feedback.unresolved_examples ?? []), ...(feedback.review_examples ?? [])].slice(0, 10);
   return <section className="resume-summary" aria-label="银行反馈包识别与处置汇总">
     <p><strong>银行反馈 ZIP · 已自动识别</strong></p><p className="muted">{complete ? '按固定规则自动分类并保存来源与处理结果' : '按固定规则自动分类'}，字段映射与流水模式不可修改。</p>
-    <p>原始记录 {feedback.record_total} 条 · 交易明细表记录 {feedback.transaction_total} 条 · 来源已接纳流水 {feedback.accepted} 条 · 已配对冲正/撤销 {feedback.cancelled ?? 0} 条（双方均不计有效资金） · 无资金变动 {feedback.non_monetary ?? 0} 条 · 未计入资金流水 <strong>{unresolvedCount(feedback)}</strong> 条 · 来源反馈 {feedback.non_transaction} 条 · 辅助资料 {feedback.auxiliary} 条</p>
+    <p>原始记录 {feedback.record_total} 条 · 交易明细表记录 {feedback.transaction_total} 条 · 来源已接纳流水 {feedback.accepted} 条 · 导入时已配对冲正/撤销 {feedback.cancelled ?? 0} 条（双方均不计有效资金） · 无资金变动 {feedback.non_monetary ?? 0} 条 · 未计入资金流水 <strong>{unresolvedCount(feedback)}</strong> 条 · 来源反馈 {feedback.non_transaction} 条 · 辅助资料 {feedback.auxiliary} 条</p>
     <p>{complete ? '自动处理已完成，未计入资金流水的记录已' : uncertain ? '处理结果待核实。未计入资金流水的记录按规则' : '未计入资金流水的记录按规则'}保留来源和原因，无需逐条确认；这些记录不参与金额、交易笔数和关系统计。</p>
     <p className="muted">仅按完整来源信息唯一配对冲正/撤销；配对双方保留来源记录，不计入有效资金统计。普通退款按来源记账方向与金额处理，不因摘要含“退款”自动排除。</p>
     {unresolvedCount(feedback) > 0 && <p role="note">分析仅使用可靠识别的有效流水，可能无法反映完整资金流向、金额和关联关系。未计入不代表金额为零或没有发生交易。</p>}

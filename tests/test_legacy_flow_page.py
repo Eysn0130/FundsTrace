@@ -26,7 +26,11 @@ def frozen_legacy_flows(account: str = "", name: str = "", counter: str = "", kw
           tfrom: str = "", tto: str = "", ids: str = "", case_id: int = 1,
           tracked: int = 0, canvas_id: Optional[int] = None,
           page: int = 1, size: int = Query(50, le=500), account_exact: bool = False,
-          counter_exact: bool = False, entity: str = "", granularity: str = "events"):
+          counter_exact: bool = False, entity: str = "", granularity: str = "events",
+          edge_order: bool = False):
+    # This reference predates the separate canvas-order view.
+    # Reject a request outside its scope instead of comparing unrelated orders.
+    assert edge_order is False
     try:
         lower = money_decimal(min_amount) if min_amount not in (None, "") else None
         upper = money_decimal(max_amount) if max_amount not in (None, "") else None
@@ -151,7 +155,7 @@ def frozen_legacy_flows(account: str = "", name: str = "", counter: str = "", kw
             member = memberships.get(str(row["id"]), {})
             # The R4 DTO had no fold keys; this frozen copy reads today's
             # projection, which adds them internally (ticket P0).
-            for key in ("fact_rep_id", "fact_same_side_kept", "fact_mirror_peer_id", "fact_mirror_rule"):
+            for key in ("fact_rep_id", "fact_same_side_kept", "fact_mirror_peer_id", "fact_mirror_rule", "fact_joined", "fact_rest"):
                 row.pop(key, None)
             row.update(event_id=member.get("event_id"), event_state=member.get("status", "unknown"),
                        observation_ids=row.get("observation_ids", [str(row["id"])]),
@@ -211,7 +215,7 @@ def page_case(database, make_case):
 def test_full_public_dto_matches_frozen_r4_for_filters_and_deep_pages(client, database, make_case, monkeypatch, granularity):
     cid, huge = page_case(database, make_case)
     selections = [{}, {'ids': '1,2'}, {'ids': '2'}, {'ids': '4'},
-                  {'min_amount': '0.00', 'max_amount': '0.00'}, {'kw': 'SYN-MISSING'},
+                  {'min_amount': '0.00', 'max_amount': '0.00'}, {'kw': 'SYN-MISSING1'},
                   {'tfrom': '2026-01-01T11:59:59Z', 'tto': '2026-01-01T12:00:01Z'},
                   {'ids': '2', 'canvas_id': 7}, {'tracked': 1, 'canvas_id': 7},
                   {'ids': '2', 'tracked': 1}, {'ids': '2', 'tracked': 1, 'canvas_id': 0}]
@@ -266,7 +270,7 @@ def test_page_totals_wire_funds_and_revision_hold_one_view(client, database, mak
     cid, huge = page_case(database, make_case)
     if not private:
         @contextmanager
-        def locked(_):
+        def locked(_, *, book=False):
             with database.read_lock():
                 yield
         monkeypatch.setattr(analysis_snapshot, 'case_read_snapshot', locked)

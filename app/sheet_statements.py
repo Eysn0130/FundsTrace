@@ -23,7 +23,7 @@ import unicodedata
 from bisect import bisect_right
 
 from . import retained_directions as original
-from . import table_import as table
+from . import table_import as table, table_status
 
 # A transaction with its cells; a line of the source's own; a row that shows nothing of a transaction but words
 # in its parties' columns too; and one that shows too little to be any of these.
@@ -129,9 +129,13 @@ class Section:
         self.names = names = [table._norm(table._text(heading)) for heading in headings]
         self.notes = frozenset(i for i, name in enumerate(names) if name in original._NOTE_HEADINGS | ADDITIONAL_NOTES)
         self.statuses = tuple(i for i, name in enumerate(names) if name in table._ALIASES["status"])
+        # Match the printed name before _norm removes separators that distinguish aliases.
+        self.success_flags = frozenset(i for i, heading in enumerate(headings)
+                                       if table_status.reported_success_question(table._text(heading)))
         outcomes, others = set(), set()
         for i, name in enumerate(names):
-            if i in self.statuses or name == EFFECT_STATEMENT or i not in self.notes and reports_outcome(name):
+            if (i in self.statuses or i in self.success_flags or name == EFFECT_STATEMENT
+                    or i not in self.notes and reports_outcome(name)):
                 outcomes.add(i)
             elif i not in self.notes and not _PARTIES_HEADING.search(name) and not _DESCRIPTION_HEADING.search(name):
                 others.add(i)

@@ -17,7 +17,7 @@ from test_decisions_queue import make_queue
 from test_decisions_review import Answers, direction_attempt, runtime
 from test_knowledge_lookup import _edition
 from test_knowledge_service import Models
-from test_official_review_tools import agent_review, calls, gate
+from test_official_review_tools import agent_review, calls, gate, hands_in
 from test_product_card_queue import _settled, local, model_paths
 from test_proven_destinations import trace
 from test_trace_review import review
@@ -60,6 +60,13 @@ def published(tmp_path, monkeypatch, database, request):
             publish.backlink, = peer["in_links"]
         grants = []
 
+        def next_attempt():
+            nonlocal expected
+            expected = lookup.bind(case)
+            grants.clear()
+
+        publish.next_attempt = next_attempt
+
         def observed(read):
             def call(key, *args, binding, **kwargs):
                 assert key == case and binding == expected
@@ -84,17 +91,19 @@ def _script(provider, case, blind, answer, *, mixed=False, page="投资收益"):
     provider.host = provider
     provider.available = lambda: None
     provider.status = lambda: {"state": "ready", "review": {"state": "ready"}}
-    provider.offered = []
+    provider.offered, provider.asked = [], []
 
     def decide(prompt, *args, **kwargs):
         tools = kwargs.get("tools", ())
         provider.offered.append([t.name for t in tools])
+        provider.asked.append(prompt)
         if not tools:
             return {"choice": blind}
         assert args[-1]["case_id"] == int(case)
         provider.lent = {t.name: t for t in tools}
         second = calls("group_list", {}, "call_2") if mixed else calls("wiki_page", {"ref": page}, "call_2")
-        return agent_review(provider, [calls("knowledge_search", {"query": "预付款"}), second, gate.says(answer)],
+        return agent_review(provider, [calls("knowledge_search", {"query": "预付款"}), second,
+                                       answer if isinstance(answer, bytes) else gate.says(answer)],
                             prompt, *args, **kwargs)
     provider.review_counterparty = decide
 
@@ -127,13 +136,14 @@ VARIANTS = ["normal", *TITLES]
 title_variants = pytest.mark.parametrize("published", VARIANTS, indirect=True)
 
 
-def _check(provider, published=None):
+def _check(provider, published=None, handed=()):
+    """`handed`: the call an import answer is handed in by, after the two reads."""
     variant = published.variant if published else "normal"
     blind, offered = provider.offered
     assert not blind and {"knowledge_search", "wiki_page"} <= set(offered)
     receipt = provider.official_review_receipt
-    assert receipt["native_and_host_proposal_identical"] and receipt["tool_count"] == 2
-    assert [call["tool"] for call in receipt["tool_calls"]] == ["knowledge_search", "wiki_page"]
+    assert receipt["native_and_host_proposal_identical"] and receipt["tool_count"] == 2 + len(handed)
+    assert [call["tool"] for call in receipt["tool_calls"]] == ["knowledge_search", "wiki_page", *handed]
     assert len(provider.turns) == 3
     with pytest.raises(investigate.ReviewToolFailure, match="stale"):
         provider.lent["knowledge_search"].run({"query": "旧回调"})
@@ -142,7 +152,7 @@ def _check(provider, published=None):
         original, assertion, allowed = TITLES[variant]
         if variant != "unpaid":
             page_content = assertion if allowed else original
-    for turn, call, expected in zip(provider.turns[1:], receipt["tool_calls"], ("预付款返还应", page_content)):
+    for turn, call, expected in zip(provider.turns[1:], receipt["tool_calls"][:2], ("预付款返还应", page_content)):
         message = turn["messages"][-1]
         assert message["role"] == "tool" and expected in message["content"] and "仅供定位" in message["content"]
         assert not call["summary"]["cited"]
@@ -159,19 +169,18 @@ def _check(provider, published=None):
             assert title == received["title"] == received["content"] == assertion
         else:
             assert assertion not in search + page + repr(receipt)
-            assert title.startswith("待核条目") and "review/" in page
+            assert title.startswith("待核：") and "review/" in page
             if variant != "unpaid":
                 assert received["title"] == title and original in received["content"]
         if variant != "unpaid":
-            assert published.backlink == ("pre-payment" if allowed
-                                          else "review/" + published.target.removeprefix("待核条目 "))
-    print("MCP", [(call["tool"], call["result_chars"], call["summary"]["cited"]) for call in receipt["tool_calls"]],
+            assert published.backlink == "pre-payment" if allowed else published.backlink.startswith("review/")
+    print("MCP", [(call["tool"], call["result_chars"], call["summary"]["cited"]) for call in receipt["tool_calls"][:2]],
           "turns", len(provider.turns))
 
 
 def _import(client, runtime, case, page="投资收益"):
     provider = Answers({"d1-2b": ("direction", .9), "d3-nano": ("NEW", .6)}, {})
-    _script(provider, case, "NONE", {"answer": "direction"}, page=page)
+    _script(provider, case, "NONE", hands_in("direction"), page=page)
     runtime(provider)
     preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 15)
@@ -182,7 +191,7 @@ def _import(client, runtime, case, page="投资收益"):
 def test_import_review(client, make_case, runtime, published):
     case = make_case()
     published(case)
-    _check(_import(client, runtime, case, published.target), published)
+    _check(_import(client, runtime, case, published.target), published, handed=("submit_verdict",))
     assert direction_attempt(case) == ("undecided", "review_vote_unmeasured", False, 1)
     assert not db.q_raw("select 1 from import_column_decisions where case_id=?", [case])
 
@@ -197,9 +206,9 @@ def test_keyword_reply_only_includes_published_reader_titles(client, make_case, 
     case = make_case()
     request.getfixturevalue("published")(case)
     provider = _import(client, runtime, case)
-    _check(provider)
+    _check(provider, handed=("submit_verdict",))
     search = provider.turns[1]["messages"][-1]["content"]
-    assert safe in search and "待核条目" in search
+    assert safe in search and "待核：" in search
     assert all(unsafe not in turn["messages"][-1]["content"] for turn in provider.turns[1:])
     assert unsafe not in repr(provider.official_review_receipt)
     assert direction_attempt(case) == ("undecided", "review_vote_unmeasured", False, 1)
@@ -261,7 +270,8 @@ def _bind(service, case, n, scope="case"):
 
 
 @pytest.mark.parametrize("change", ["general", "other", "closed", "marker"])
-def test_unauthorized_library_is_unfinished_not_empty(client, make_case, runtime, published, change):
+def test_unauthorized_library_is_told_of_and_the_review_goes_on_without_it(client, make_case, runtime, published,
+                                                                          change):
     case = make_case()
     service = published(case)
     if change == "general":
@@ -273,8 +283,30 @@ def test_unauthorized_library_is_unfinished_not_empty(client, make_case, runtime
     else:
         library.write(service.root / "case.json", {"case_id": str(case), "created_at": "old"})
     provider = _import(client, runtime, case)
-    assert provider.offered == [[]]  # only the blind vote
-    assert direction_attempt(case)[1] == "investigation_tool_failed"
+    # The blind vote, then the investigation with the column tools and no library tool: the library is never
+    # read, the model is told it could not be (never that it holds nothing), and the receipt counts it.
+    assert provider.offered[0] == [] and len(provider.offered) == 2
+    assert provider.offered[1] and not set(provider.offered[1]) & {"knowledge_search", "wiki_page"}
+    assert "本案知识库现在读不了" in provider.asked[1] and "不等于资料里没有" in provider.asked[1]
+    assert "本案知识库" not in provider.asked[0]
+    [row] = [row for row in db.q_raw("select reason, counts_json from model_attempts where case_id=?", [case])
+             if json.loads(row["counts_json"]).get("review_asked")]
+    assert row["reason"] != "investigation_tool_failed" and json.loads(row["counts_json"])["review_library_unread"] == 1
+
+
+def test_an_unread_library_never_settles_a_cannot_tell(client, make_case, runtime, published):
+    """The library could not be read and the review, after its own column reads, says the originals cannot
+    tell: unfinished and asked again, never settled as if nothing were to be found."""
+    case = make_case()
+    published(case).close()
+    runtime(Answers({"d1-2b": ("direction", .9), "d3-nano": ("NEW", .6)}, {"choice": "NONE"}))
+    preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 15)
+    [row] = [row for row in db.q_raw("select outcome, reason, counts_json from model_attempts where case_id=?", [case])
+             if json.loads(row["counts_json"]).get("review_asked")]
+    counts = json.loads(row["counts_json"])
+    assert (row["outcome"], row["reason"]) == ("failed", "investigation_tool_failed")
+    assert counts["review_library_unread"] == 1 and counts["review_stage_locating_tool_unread"] == 1
 
 
 @pytest.mark.parametrize("change", ["edition", "case_back", "task"])
@@ -376,10 +408,42 @@ def test_bound_tools_cannot_change_scope_launch_processes_or_cite_an_orphan(make
     assert lent["knowledge_search"].run({"query": "无此内容"})[1]["numbers"] == {"hits": 0}
     folder = service.root / wiki.grant.head
     doc = library.snapshot(service.root, wiki.grant.head)["documents"][0]
-    (folder / "originals" / doc["sha256"]).unlink()
-    for name, target in [("knowledge_search", {"query": "预付款"}), ("wiki_page", {"ref": "投资收益"})]:
-        with pytest.raises(investigate.ReviewToolFailure, match="knowledge_unavailable"):
+    original = folder / "originals" / doc["sha256"]
+    saved = original.read_bytes()
+    original.unlink()
+    requests = [("knowledge_search", {"query": "预付款"}), ("wiki_page", {"ref": "投资收益"})]
+    # This review saw a different set of available originals. A lost grant
+    # cannot retry a locating tool as if the binding were still current.
+    for name, target in requests:
+        with pytest.raises(investigate.ReviewToolFailure, match="^stale$"):
             lent[name].run(target)
+    assert not wiki.valid_for(case)
+
+    # A separate review starts with the file already missing. It must still
+    # distinguish an unread reference from a successful empty search.
+    published.next_attempt()
+    new = ReviewLibrary()
+    fresh, schema = new.offer(scope, lambda: True, {}, {})
+    rebound = {tool.name: tool for tool in investigate.as_review_tools(fresh, schema, scope)}
+    assert new.grant != wiki.grant and new.valid_for(case)
+    for name, target in requests:
+        with pytest.raises(investigate.ReviewToolFailure, match="^knowledge_unavailable$"):
+            rebound[name].run(target)
+    original.write_bytes(saved)
+    # Restoring the same bytes cannot revive either displaced permission.
+    for prior in (lent, rebound):
+        for name, target in requests:
+            with pytest.raises(investigate.ReviewToolFailure, match="^stale$"):
+                prior[name].run(target)
+    assert not wiki.valid_for(case) and not new.valid_for(case)
+    published.next_attempt()
+    again = ReviewLibrary()
+    offered, schema = again.offer(scope, lambda: True, {}, {})
+    latest = {tool.name: tool for tool in investigate.as_review_tools(offered, schema, scope)}
+    assert again.valid_for(case)
+    for name, target in requests:
+        text, summary = latest[name].run(target)
+        assert "投资收益" in text and summary["cited"] == []
 
 
 @pytest.mark.parametrize("source", ["none", "missing", "page", "other", "wrong_digest", "column", "both"])
@@ -404,7 +468,7 @@ def test_direction_hint_needs_delivery_of_its_own_column(client, make_case, runt
         if not kwargs.get("tools"):
             return {"choice": "direction"}
         requests = [calls(name, target, f"call_{i}") for i, (name, target) in enumerate(reads, 1)]
-        reply = agent_review(p, [*requests, gate.says({"answer": "direction"})], prompt, *args, **kwargs)
+        reply = agent_review(p, [*requests, hands_in("direction")], prompt, *args, **kwargs)
         if source == "wrong_digest":
             p.official_review_receipt["tool_calls"][0]["result_sha256"] = "0" * 64
         return reply
@@ -416,7 +480,8 @@ def test_direction_hint_needs_delivery_of_its_own_column(client, make_case, runt
     assert import_queue.settle(client.app, 20)
     receipt = p.official_review_receipt
     assert receipt["native_and_host_proposal_identical"]
-    assert [call["tool"] for call in receipt["tool_calls"]] == [name for name, _ in reads]
+    # The answer is handed in as a call of its own, after the reads.
+    assert [call["tool"] for call in receipt["tool_calls"]] == [*(name for name, _ in reads), "submit_verdict"]
     if source == "other":
         assert receipt["tool_calls"][0]["summary"]["cited"]
     eligible = source in ("column", "both")

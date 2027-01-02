@@ -9,6 +9,13 @@ const vm = require('node:vm');
 const live = fs.readFileSync(path.join(__dirname, '../../docs/prototypes/agent-workbench/live.js'), 'utf8');
 const bridge = fs.readFileSync(path.join(__dirname, '../harness/client/embed/client.js'), 'utf8');
 
+test('a panel that cannot start names what the user can move, or keeps the general words', () => {
+  const say = vm.runInNewContext(live.slice(live.indexOf('const RUNTIME_REASONS'), live.indexOf('export function connectLive')) + ';unavailable');
+  assert.equal(say({ reason: 'data_unprotected', advice: '“C:\\案\\甲”不能设置访问保护，请把它移到案件文件夹以外，例如桌面' }, '会话未能启动'), 'Agent 暂不可用：“C:\\案\\甲”不能设置访问保护，请把它移到案件文件夹以外，例如桌面，再重新打开应用。');
+  assert.equal(say({ reason: 'data_unprotected', advice: '' }, '会话未能启动'), 'Agent 暂不可用：案件数据未能设置访问保护。重新打开应用会再试一次。');
+  assert.equal(say(Error('x'), '会话未能启动'), 'Agent 暂不可用：会话未能启动。重新打开应用会再试一次。');
+});
+
 test('replacing the main Session waits for the previous sidebar and rechecks navigation', async () => {
   const code = bridge.slice(bridge.indexOf('let selection = 0;'), bridge.indexOf('async function workspace()'));
   for (const change of ['none', 'superseded', 'detached', 'upstream', 'disposed']) {
@@ -102,16 +109,18 @@ function panel() {
   const element = () => ({ style:{}, append() {}, setAttribute() {}, classList:{remove() {}} });
   const document = { documentElement:{toggleAttribute() {}},createElement:element,
     querySelector:selector=>selector==='#transcripts'?element():null };
+  frameElement.contentDocument = document;
   const {connectLive} = vm.runInNewContext(live.replaceAll('export function ', 'function ')+'\n;({connectLive})',
     {window,document,queueMicrotask:f=>queued.push(f),setTimeout,clearTimeout});
   const api=connectLive({state:state=>events.push(state)},()=>events.push('invalidated'),{sessions:new Map()});
   return {api,events,resolve,reject,queued,window,frameElement};
 }
 
-for(const detached of ['removed','self','active'])test('late Harness open rejection with panel '+detached,async()=>{
+for(const detached of ['removed','self','reloaded','active'])test('late Harness open rejection with panel '+detached,async()=>{
   const {api,events,reject,queued,window,frameElement}=panel();
   api.select({harnessId:'SYN-prior'});
-  if(detached!=='active'){
+  if(detached==='reloaded')frameElement.contentDocument={};
+  else if(detached!=='active'){
     frameElement.isConnected=false; window.frameElement=null;
     window.parent=detached==='removed'?null:window;
   }
@@ -120,6 +129,15 @@ for(const detached of ['removed','self','active'])test('late Harness open reject
   for(const callback of queued)callback();
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(events,detached==='active'?['ready','lost','invalidated','failed','annotations']:['ready']);
+});
+
+test('a late Host path cannot navigate the conversation of a replaced panel document', async () => {
+  const {api,events,resolve,frameElement}=panel();
+  Object.defineProperty(api.frame,'src',{set(){assert.fail('retired panel navigated');}});
+  frameElement.contentDocument={};
+  resolve('/synthetic/retired/');
+  await assert.rejects(api.ready,/Superseded/);
+  assert.deepEqual(events,[]);
 });
 
 for (const change of ['removed panel', 'replaced document']) test('a late composer cannot guard focus after a '+change, async () => {
@@ -341,8 +359,8 @@ test('a sending composer keeps the original generation across paint, attachment 
     fetch:(url,init)=>({url,body:init.body,generation:new Headers(init.headers).get('x-ft-canvas-generation')})};
   const stop=vm.runInNewContext('('+installTransport.toString()+')();'+bridge.slice(start,end)+
     ';watchSubmission({session:{sessionId:"s1"}})',env);
-  function post(requestId,method='session/prompt') {
-    const body=JSON.stringify({method,payload:{args:{request:{sessionId:'s1',requestId}}}});
+  function post(requestId,method='session/prompt',more={}) {
+    const body=JSON.stringify({method,payload:{args:{request:{sessionId:'s1',requestId,...more}}}});
     const result=env.__DSH_TRANSPORT__.fetch('api/'+method,{body});
     assert.equal(result.body,body);
     return result.generation;
@@ -359,6 +377,12 @@ test('a sending composer keeps the original generation across paint, attachment 
   }
   assert.equal(post('edit','session/updateQueue'),String(generation));
   assert.equal(post('other','session/rename'),null);
+  // Trying a failed turn again passes no input box. Another conversation's prompt stays unmarked.
+  assert.equal(post('again','session/prompt',{content:[]}),String(generation));
+  assert.equal(post('again','session/prompt',{content:[],sessionId:'s2'}),null);
+  // This conversation's own while the page has no canvas to lend: marked as such.
+  generation=null;
+  assert.equal(post('again','session/prompt',{content:[]}),'0');
   stop();
 });
 

@@ -158,6 +158,91 @@ try {
     assert.deepEqual(await readFile(file),ext==='md'?b:a);
     console.log('Versions and close decisions passed:',ext);
   }
+  // An editor's save gives every cell the explicit alignment "general". Names must still stop at a filled neighbour,
+  // amounts stay right-aligned, and a number wider than its column shows ###.
+  const ledger=path.join(work,'ledger.xlsx');
+  const writeLedger=saved=>execFileSync(process.env.FUNDS_TRACE_PYTHON,['-c',`
+import openpyxl, sys
+from openpyxl.styles import Alignment
+book=openpyxl.Workbook()
+sheet=book.active
+saved=sys.argv[2]=='saved'
+name='合成测试有限责任公司' if saved else None
+for row in [['户名','金额','说明','窄列'],[name,12345.67,None,1234567.89],[name,-9876.5,None,2345678.9],[name,True,None,3456789]]: sheet.append(row)
+for cell in ('B2','B3','D2','D3','D4'): sheet[cell].number_format='#,##0.00'
+sheet.column_dimensions['D'].width=6
+if saved: sheet['C4']='改后'
+for row in sheet.iter_rows():
+    for cell in row: cell.alignment=Alignment(horizontal='general' if saved else None,vertical='bottom')
+book.save(sys.argv[1])
+`,ledger,saved?'saved':'first']);
+  writeLedger(false);
+  await page.evaluate(async id=>{
+    await window.FundsAgentOutputs.refresh(true);
+    await window.FundsAgentOutputs.openTarget({sessionId:id,address:'dsh-resource://file/session/'+id+'/ledger.xlsx'});
+  },session);
+  const accounts=preview.locator('[data-textpreview-url$="ledger.xlsx"]:visible');
+  const plane=accounts.locator('.fortune-cell-area');
+  const cell=async(column,row)=>{
+    const box=await plane.boundingBox();
+    await page.mouse.click(box.x+74*column+30,box.y+20*row+8);
+  };
+  const spoken=()=>accounts.locator('#sr-selection').textContent();
+  const amounts=async()=>{
+    await cell(0,0);
+    await delay(500);
+    const box=await plane.boundingBox();
+    return page.screenshot({clip:{x:box.x+76,y:box.y+23,width:68,height:58}});
+  };
+  await plane.waitFor();
+  await cell(2,3);
+  await until(async()=>/C\. 4/.test(await spoken()));
+  // Without the names nothing can cover the amounts.
+  const uncovered=await amounts();
+  writeLedger(true);
+  await until(async()=>{
+    if (!await plane.count()) return false;
+    await cell(2,3);
+    return (await spoken()).includes('改后');
+  });
+  assert.ok(uncovered.equals(await amounts()),'the saved amounts are whole and right-aligned beside long names');
+  await cell(3,1);
+  await until(async()=>/#{3,}/.test(await spoken()));
+  // Read the copy as it leaves for the clipboard; the system clipboard is not used.
+  const frame=await (await accounts.elementHandle()).ownerFrame();
+  const copied=async()=>{
+    await frame.evaluate(()=>{
+      delete window.ftCopied;
+      document.addEventListener('copy',event=>{window.ftCopied=document.activeElement.innerText;event.preventDefault();},{once:true});
+    });
+    await page.keyboard.press('ControlOrMeta+c');
+    await until(()=>frame.evaluate(()=>window.ftCopied!==undefined));
+    return (await frame.evaluate(()=>window.ftCopied)).trim().split(/\s+/);
+  };
+  assert.deepEqual(await copied(),['1,234,567.89']);
+  // Two separate cells; the selection menu opens above, clear of the second one.
+  await page.keyboard.down('ControlOrMeta');await cell(3,3);await page.keyboard.up('ControlOrMeta');
+  assert.deepEqual(await copied(),['1,234,567.89','3,456,789.00']);
+  console.log('Saved amounts stay whole and aligned beside long names; a number wider than its column shows ### and copies in full.');
+  // A CSV file holds only text and no widths: an amount or account must not be cut into another one.
+  await writeFile(path.join(work,'plain.csv'),'账号,金额,摘要\n6222000011112222333,"12,345,678.90\t",合成测试有限责任公司往来款项说明\n');
+  await page.evaluate(async id=>{
+    await window.FundsAgentOutputs.refresh(true);
+    await window.FundsAgentOutputs.openTarget({sessionId:id,address:'dsh-resource://file/session/'+id+'/plain.csv'});
+  },session);
+  const list=preview.locator('[data-textpreview-url$="plain.csv"]:visible');
+  const widths=[];
+  let left=(await list.locator('.fortune-cell-area').boundingBox()).x;
+  for (let i=0;i<3;i++) {
+    const top=(await list.locator('.fortune-cell-area').boundingBox()).y;
+    await page.mouse.click(left+10,top+28);
+    await until(async()=>(await list.locator('.fortune-name-box').textContent()).trim()==='ABC'[i]+'2');
+    const box=await list.locator('.luckysheet-cell-selected').last().boundingBox();
+    widths.push(box.width);left=box.x+box.width;
+  }
+  assert.ok(widths[0]>140 && widths[1]>90 && widths[2]<80,'CSV column widths '+widths);
+  if (process.env.FT_VERSIONS_SHOTS) await page.screenshot({path:path.join(process.env.FT_VERSIONS_SHOTS,'csv.png')});
+  console.log('CSV amounts and accounts stay whole; ordinary text keeps its column.');
   // The address-box Enter must commit A1 before moving, without inserting
   // a newline into B1. Reopen the new file outside the rendering engine.
   const file=path.join(work,'grid.xlsx');

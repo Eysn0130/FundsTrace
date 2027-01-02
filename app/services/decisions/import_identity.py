@@ -81,6 +81,13 @@ _ATTRIBUTE = re.compile(
     r"|card(?:no(?![a-z])|number|holder|$)")
 
 
+def plain_label(heading):
+    """Whether an identity column's heading is one the rules know word for word, and so holds no value of its own
+    (`本方户名: ...` does)."""
+    label = table_import._norm(unicodedata.normalize("NFKC", str(heading or "")))
+    return label in _LABELS or any(label in table_import._ALIASES.get(role, ()) for role in ROLES)
+
+
 def private(heading, roles=()):
     if ROLES.intersection(roles):
         return True

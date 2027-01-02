@@ -25,11 +25,13 @@ PRIORITIES = ("foreground", "batch")
 class Yield(Exception):
     """The upstream refused or cut a request in favour of higher-priority work. Send it again later."""
 
-    def __init__(self, retry_after=2.0, failed=False):
+    def __init__(self, retry_after=2.0, failed=False, busy=False):
         super().__init__("upstream yielded")
         self.retry_after = max(0.1, float(retry_after))
         # The model process ended on its own (no higher tier took it): counted, and the task fails after a few.
         self.failed = failed
+        # Other work has the model. That says nothing about this task, however long it lasts.
+        self.busy = busy
 
 
 class KnowledgeModels(Protocol):
@@ -133,7 +135,7 @@ def open_upstream(spec, priority):
                 retry = response.getheader("Retry-After", "2")
                 response.read()
                 connection.close()
-                raise Yield(float(retry) if retry.isdigit() else 2.0)
+                raise Yield(float(retry) if retry.isdigit() else 2.0, busy=response.status == 429)
             if response.status == 502 and priority == "batch":
                 # The host's batch forwarder: the model process ended under this request with no higher tier
                 # taking it (a crash, not a cut).

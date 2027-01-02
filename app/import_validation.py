@@ -4,6 +4,7 @@ This does not infer bank semantics. The ephemeral manifest binds accepted
 parser facts to their actual stored links; no source cells or second ledger
 are persisted. Its encoding deliberately does not use the deduplication key.
 """
+from collections.abc import MutableMapping
 import datetime as dt
 from decimal import Decimal, localcontext
 import hashlib
@@ -162,12 +163,15 @@ def table_manifest(plan, rows, *, verify_archive_csv=False, standalone_csv_keys=
                if verify_archive_csv or standalone_csv_keys is not None else None)
     if plan.get("_plan_store") is not None:
         return _staged_manifest(plan, rows, members, standalone_csv_keys)
-    accepted = {}
+    from . import reversal_support
+    accepted, paired = {}, {}
     for number, record in enumerate(plan["records"], 1):
         if record["record_no"] != number:
             raise IntegrityError("non-consecutive source records")
         if record["disposition"] == "accepted":
             accepted[number] = record
+        if proof := record["details"].get(table_import.table_amount_sign.ENDS_FIELD) or record["details"].get(reversal_support.FIELD):
+            paired[-number] = _hash([record["member_path"], proof])
     manifest = {}
     for row in rows:
         position = row["_source_row"]
@@ -188,15 +192,61 @@ def table_manifest(plan, rows, *, verify_archive_csv=False, standalone_csv_keys=
             table_cancellations.validate_evidence(plan["records"])
         except (ValueError, KeyError, TypeError) as error:
             raise IntegrityError("invalid cancellation evidence") from error
+    # Record numbers start at one. Keep non-financial proofs separate from
+    # the positive keys which must each have a real flow link.
+    manifest.update(paired)
     return manifest
 
 
+class _Manifest(MutableMapping):
+    """The three digests of a staged plan's rows by source row, 1 to ``count``, 96 bytes each in memory
+    (some 200 MB for the two million records a file may hold): read back once for every link
+    written, a disk index took longer than the comparison itself. Proofs of pairs stand under negative numbers."""
+    def __init__(self, count):
+        self._held, self._digests, self._proofs, self._count = bytearray(count + 1), bytearray(96 * (count + 1)), {}, 0
+
+    def _has(self, key):
+        return type(key) is int and 0 < key < len(self._held) and self._held[key]
+
+    def __getitem__(self, key):
+        if not self._has(key):
+            return self._proofs[key]
+        at = 96 * key
+        return tuple(bytes(self._digests[at + part:at + part + 32]) for part in (0, 32, 64))
+
+    def __setitem__(self, key, value):
+        if type(key) is not int or key >= len(self._held) or key == 0:
+            raise IntegrityError("invalid source position")
+        if key < 0:
+            self._proofs[key] = value
+            return
+        self._digests[96 * key:96 * (key + 1)] = b"".join(value)
+        self._count += not self._held[key]
+        self._held[key] = 1
+
+    def __delitem__(self, key):
+        if self._has(key):
+            self._held[key] = 0
+            self._count -= 1
+        else:
+            del self._proofs[key]
+
+    def __iter__(self):
+        yield from (key for key, held in enumerate(self._held) if held)
+        yield from self._proofs
+
+    def __len__(self):
+        return self._count + len(self._proofs)
+
+
 def _staged_manifest(plan, rows, members, standalone_csv_keys):
+    from . import reversal_support
     from .import_staging import StagedSequence, record_map
     from itertools import groupby
     records = plan["records"]
     joined = isinstance(rows, StagedSequence) and isinstance(records, StagedSequence)
-    manifest = plan["_plan_store"].mapping()
+    manifest = _Manifest(len(records)) if joined else plan["_plan_store"].mapping()
+    paired = 0
 
     def keep(row, record):
         position = row["_source_row"]
@@ -211,13 +261,16 @@ def _staged_manifest(plan, rows, members, standalone_csv_keys):
     accepted = 0
 
     def checked_records():
-        nonlocal accepted
+        nonlocal accepted, paired
         pairs = records.journal_with_rows(rows) if joined else ((record, None) for record in records)
         for number, (record, row) in enumerate(pairs, 1):
             if record["record_no"] != number:
                 raise IntegrityError("non-consecutive source records")
             is_accepted = record["disposition"] == "accepted"
             accepted += is_accepted
+            if proof := record["details"].get(table_import.table_amount_sign.ENDS_FIELD) or record["details"].get(reversal_support.FIELD):
+                manifest[-number] = _hash([record["member_path"], proof])
+                paired += 1
             if joined:
                 if is_accepted != (row is not None):
                     raise IntegrityError("accepted source facts disagree")
@@ -252,7 +305,7 @@ def _staged_manifest(plan, rows, members, standalone_csv_keys):
     except (KeyError, ValueError) as error:
         # The joined reader rejects broken source positions before yielding.
         raise IntegrityError("accepted source facts disagree") from error
-    if len(manifest) != accepted or joined and accepted != len(rows):
+    if len(manifest) != accepted + paired or joined and accepted != len(rows):
         raise IntegrityError("accepted source facts missing")
     return manifest
 
@@ -314,5 +367,23 @@ def _verify_table_write(case_id, source_id, profile, manifest, reading_links=Non
                     or (disposition == "imported" or profile in table_archive.SUPPORTED_PROFILES)
                     and actual[1] != expected[1]):
                 raise IntegrityError("stored facts disagree")
+    if manifest:
+        from . import two_ended_reversals
+        try:
+            for pair in two_ended_reversals.saved_pairs(case_id, source_id):
+                for row in pair:
+                    if manifest.pop(-row["record_no"], None) != _hash([row["member_path"], row["proof"]]):
+                        raise IntegrityError("two-ended reversal evidence changed")
+        except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError, RecursionError) as error:
+            raise IntegrityError("invalid two-ended reversal evidence") from error
+    if manifest:
+        from . import reversal_support
+        try:
+            for pair in reversal_support.saved_pairs(case_id, source_id):
+                for row in pair:
+                    if manifest.pop(-row["record_no"], None) != _hash([row["member_path"], row["proof"]]):
+                        raise IntegrityError("held ledger reversal evidence changed")
+        except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError, RecursionError) as error:
+            raise IntegrityError("invalid held ledger reversal evidence") from error
     if manifest:
         raise IntegrityError("missing source link")

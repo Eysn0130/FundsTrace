@@ -7,10 +7,10 @@ from decimal import Decimal
 
 import pytest
 
-from app import import_staging as staging, table_import
+from app import import_staging as staging, importer, table_import
 from app.services import imports
 from test_event_import import csv_rows
-from test_folder_evidence import complete, preview, transaction
+from test_folder_evidence import complete, preview, staging_closed, transaction
 
 
 def test_items_reject_null_and_duplicate_logical_keys(database):
@@ -59,10 +59,10 @@ def test_public_full_staging_page_limit_aborts_and_retry_preserves_original(clie
     payload = csv_rows([{field: row.get(field, '') for field in sorted(table_import.BANK_FEEDBACK_32_COLUMNS)} for row in values])
     view = preview(client, cid, [('tx.csv', payload)], scope_bank=None)
     bind = imports._bind_table_plan;limits = [];full_errors = []
-    flush = staging.StagedMap.flush
-    def observed_flush(index):
+    opened = importer._StagedIdentityIndex.__init__  # The first step of this booking that writes to the staging file.
+    def observed_index(index, store):
         try:
-            return flush(index)
+            return opened(index, store)
         except sqlite3.OperationalError as error:
             full_errors.append(error.sqlite_errorcode)
             raise
@@ -75,13 +75,9 @@ def test_public_full_staging_page_limit_aborts_and_retry_preserves_original(clie
         return result
     with monkeypatch.context() as patch:
         patch.setattr(imports, '_bind_table_plan', restrict)
-        patch.setattr(staging.StagedMap, 'flush', observed_flush)
+        patch.setattr(importer._StagedIdentityIndex, '__init__', observed_index)
         failed = complete(client, cid, view)
-    # The job shows its error a moment before its thread lets go of the plan.
-    until = time.monotonic() + 10
-    while time.monotonic() < until and not all(store._closed for store in limits):
-        time.sleep(.01)
-    assert limits and all(store._closed for store in limits)
+    assert staging_closed(limits)
     assert full_errors == [sqlite3.SQLITE_FULL]
     assert failed['stage'] == 'error' and failed['result'] is None
     for name in ('flows','batches','import_sources','flow_sources','import_members','import_records','import_source_operations','evidence_sources'):

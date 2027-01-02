@@ -30,6 +30,7 @@ def test_the_sheet_follows_the_canvas_through_a_decision(client, make_case):
     cid = make_case("SYN funds sheet")
     rows = entries()
     rows[0]["交易余额"] = "1000.01"
+    rows[3]["交易流水号"] = "SYN-PAIR2"  # each bank numbers the transfer its own way: a question
     add_source(client, cid, encoded(rows))
     observed = targets(client, cid)
     tracked_graph(client, cid, observed)
@@ -69,6 +70,7 @@ def test_only_the_currency_of_an_undecided_group_says_so(client, make_case):
     cid = make_case("SYN funds sheet currencies")
     rows = entries()
     rows[0]["交易余额"] = "1000.01"
+    rows[3]["交易流水号"] = "SYN-PAIR2"  # each bank numbers the transfer its own way: a question
     foreign = {**rows[0], "交易币种": "USD", "交易流水号": "SYN-USD-1", "交易金额": "7.00"}
     add_source(client, cid, encoded([*rows, foreign]))
     tracked = client.get("/api/flows", params={"case_id": cid}).json()["rows"]

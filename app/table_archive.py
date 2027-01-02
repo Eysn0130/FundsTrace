@@ -1,14 +1,18 @@
 """Bounded bank export envelopes; no extraction and no persistent writes."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, deque
+from contextlib import contextmanager
 import codecs
+import contextvars
 import csv
 from decimal import Decimal, localcontext
 import hashlib
 import io
+from functools import partial
 from itertools import islice
 import json
+import lzma
 import re
 from pathlib import PurePosixPath
 import stat
@@ -16,7 +20,7 @@ import struct
 import zipfile
 import zlib
 
-from . import direction_totals, feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_text_observations, rar_archive, table_xls
+from . import direction_totals, feedback_import, table_import, table_cancellations, import_attachments, import_progress, member_readers, pdf_glyphs, pdf_tables, pdf_text_observations, rar_archive, row_readers, table_xls, unit_captions
 
 
 IDENTITY_PROFILE = "funds-trace-table-archive-v1"
@@ -131,7 +135,7 @@ DAMAGED_CONTAINER_REASON = "压缩包损坏或不完整"
 ENCRYPTED_MEMBER_REASON = "压缩包已加密，需要密码"
 # Member names an isolated session reads, so it may retain them as unreadable.
 ISOLATED_MEMBER_KINDS = frozenset((".csv", ".tsv", ".txt", ".dat", ".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm",
-                                   ".docx", ".zip", ".rar", ".7z"))
+                                   ".docx", ".pdf", ".zip", ".rar", ".7z"))
 ENCRYPTED_ARCHIVE_MESSAGE = "压缩包已加密，需要密码；请解除密码后重新上传"
 # The currency notes and defaulted members one package read reports (never stored).
 UPLOAD_NOTES_KEY = "_upload_currency_notes"
@@ -139,9 +143,16 @@ UPLOAD_NOTES_KEY = "_upload_currency_notes"
 UPLOAD_KEPT_KEY = "_upload_kept"
 
 
+# The name a chosen directory is stored under; the user never named a file so.
+DIRECTORY_ORIGINAL = "目录原件.zip"
+
+
 def nothing_kept_message(unread):
     listed = "；".join(f"{path}（{reason}）" for path, reason in unread[:5])
     return f"压缩包或文件夹中的文件都已损坏、加密、为空或文字编码无法识别，没有可以收下的资料：{listed}"
+# {member path: what became of a PDF member}: its reading's label, why it could not be
+# read, or PDF_MEMBER_KEPT. The commit must find what the preview showed.
+PDF_MEMBERS_KEY, PDF_MEMBER_KEPT = "_pdf_members", "kept"
 # Package limits an upload may exceed as a whole and still be imported in
 # batches of whole members, each batch keeping every limit.
 BATCH_LIMIT_ERRORS = frozenset(("反馈包成员数超出安全处理范围", "反馈包累计展开量超出安全处理范围", "反馈包记录数超出安全处理范围"))
@@ -153,6 +164,8 @@ MAX_BATCHED_EXPANDED_BYTES = 4 * EVIDENCE_MAX_EXPANDED_BYTES
 _PACKAGE_MEMBER_ERRORS = frozenset((
     "新反馈包包含需使用原规则的旧版交易表，整包未接纳；未降级解释资金记录",
     "反馈包记录数超出安全处理范围",
+    # The reader was stopped or could not start: nothing is known of the file.
+    pdf_glyphs.CANCELLED, pdf_glyphs.UNAVAILABLE,
 ))
 UNREADABLE_REASON = "intake_member_unreadable"
 RETENTION_DETAIL = "member_retention_policy"
@@ -177,6 +190,9 @@ _UNREADABLE_MEMBER_ERRORS = {
 }
 
 
+_SPLIT_SUFFIXES = frozenset((".csv", ".tsv", ".txt", ".xlsx", ".xls"))
+# Members that wait for an earlier table may keep this many bytes.
+_WAITING_BYTES = 64 * 1024 * 1024
 _TRANSACTION = frozenset(table_import.BANK_FEEDBACK_32_COLUMNS)
 AUXILIARY_SCHEMAS = {
     "manifest": tuple("任务流水号 银行名称 主体类别 证账号码 账卡号 发送时间 反馈时间 反馈结果 入库状态 请求单号 查询结果".split()),
@@ -372,6 +388,39 @@ def member_batches(source):
         source.seek(0)
 
 
+def _entry_limits(profile):
+    """The entries and unpacked bytes one reading takes."""
+    return ((EVIDENCE_MAX_MEMBERS, EVIDENCE_MAX_EXPANDED_BYTES) if profile in EVIDENCE_PROFILES
+            else (MAX_MEMBERS, MAX_EXPANDED_BYTES))
+
+
+def listed_over_limit(source, profile):
+    """Whether the listing already shows that one reading stops at a limit and batches follow.
+
+    It only chooses the way: every reading still counts what it opens. A listing
+    that cannot be read, or leaves nothing to split, is left to the reading.
+    So is a directory: one reading takes more of it than a batch holds, and
+    finds paths that repeat across batches.
+    """
+    if profile in EVIDENCE_PROFILES:
+        return False
+    member_limit, expanded_limit = _entry_limits(profile)
+    try:
+        source.seek(0)
+        with rar_archive.open_archive(source) as archive:
+            entries = archive.infolist()
+            sizes = [info.file_size for info in entries if not info.is_dir()]
+            names = [info.filename for info in entries]
+            nested = tuple(f"{name}/" for name in names if name.lower().endswith((".zip", ".rar", ".7z")))
+            if nested and any(name.startswith(nested) for name in names):
+                return False  # A path beside a nested archive may repeat one inside it.
+            return len(sizes) > 1 and (len(entries) > member_limit or sum(sizes) > expanded_limit)
+    except (zipfile.BadZipFile, RuntimeError, OSError, ValueError):
+        return False
+    finally:
+        source.seek(0)
+
+
 def write_batch(source, names, target):
     """Copy the named top-level members, bytes and paths unchanged, into a new ZIP."""
     source.seek(0)
@@ -391,7 +440,7 @@ def write_batch(source, names, target):
                         sink.write(block)
                 if size != info.file_size:
                     raise table_import.TableImportError("反馈包成员大小校验失败")
-    except (zipfile.BadZipFile, RuntimeError, OSError, ValueError) as error:
+    except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, RuntimeError, OSError, ValueError) as error:
         if isinstance(error, table_import.TableImportError):
             raise
         raise table_import.TableImportError("反馈包读取或完整性校验失败，整包未接纳") from None
@@ -461,7 +510,7 @@ def _leaf_suffixes(stream, depth=0, budget=None, *, peek=False):
             if budget["bytes"] > MAX_BATCHED_EXPANDED_BYTES:
                 raise _ProfileLimit("profile_expanded_size_limit")
             suffix = PurePosixPath(name).suffix.lower()
-            if suffix in {".zip", ".rar", ".7z"}:
+            if suffix in rar_archive.ARCHIVE_SUFFIXES:
                 if depth >= MAX_DEPTH:
                     raise _ProfileLimit("profile_depth_limit")
                 with archive.open(info) as member:
@@ -590,6 +639,8 @@ def _auxiliary(payload, path, header, encoding, role, *, evidence=False, native_
         if checked_rows is None:
             text = payload.decode(encoding, errors="strict")
             csv.field_size_limit(max(csv.field_size_limit(), table_import.MAX_FIELD))
+            if table_import.table_structure_reading.bare_quotes():
+                text = table_import.table_quotes.readable(text)
             if standalone_feedback:
                 feedback_import._validate_csv_quotes(text, delimiter)
             reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
@@ -714,8 +765,8 @@ def _declared_intake_table(payload, path, header, encoding, delimiter):
         return None
     role, required = declared
     try:
-        reader = csv.reader(io.StringIO(payload.decode(encoding, errors="strict"), newline=""),
-                            delimiter=delimiter, strict=True)
+        reader = csv.reader(io.StringIO(table_import.table_quotes.readable(payload.decode(encoding, errors="strict")),
+                                        newline=""), delimiter=delimiter, strict=True)
         next(reader)
         for row in reader:
             if len(row) != len(header) or not all(value.strip() for value in row[:required]):
@@ -2276,16 +2327,30 @@ UNADAPTED_MEMBER_REASON = "格式尚未适配，原件已保留"
 _PLAIN_MEMBER_REASONS = frozenset((EMPTY_MEMBER_REASON, DAMAGED_CONTAINER_REASON, ENCRYPTED_MEMBER_REASON, UNADAPTED_MEMBER_REASON))
 
 
-def headerless_sheet_reason(workbook, number, sheet):
-    """「网银.xls 第1张表（交易明细）：未识别表头」: the workbook, the sheet's place, and its own name when it has one."""
+def archived_text(document, filename):
+    """Whether a document is a text table (CSV, TSV, TXT) of a ZIP, a folder or another archive: a text file uploaded alone is
+    "table.csv", and says so itself when its header is unknown."""
+    path = document["member_path"]
+    return not document.get("sheet") and "pdf_status" not in document and "/worksheets/" not in f"/{path}" and (
+        path != "table.csv" or PurePosixPath(filename or "").suffix.lower() in (".zip", ".rar", ".7z"))
+
+
+def headerless_sheet_reason(workbook, number, sheet, *, money_missing=False):
+    """「网银.xls 第1张表（交易明细）：未识别表头」: the workbook, the sheet's place, and its own name when it has one. A text
+    table (``number`` empty) is one file, whose path stands beside the reason: 「未识别表头」."""
+    missing = "未识别到交易金额列" if money_missing else "未识别表头"
+    if not number:
+        return missing
     named = f"（{sheet}）" if sheet and not re.fullmatch(r"表格\d+", sheet) else ""
-    return f"{PurePosixPath(workbook).name} 第{number}张表{named}：未识别表头"
+    return f"{PurePosixPath(workbook).name} 第{number}张表{named}：{missing}"
 
 
 def plain_member_reason(reason):
     """Plain wording for why a member was not imported; the reader's own message stays the detail."""
-    if reason in _PLAIN_MEMBER_REASONS or reason.endswith("：未识别表头"):
+    if reason in _PLAIN_MEMBER_REASONS or reason.endswith(("：未识别表头", "：未识别到交易金额列")):
         return reason
+    if pdf_tables.NOT_IMPORTED in reason and reason != pdf_glyphs.DAMAGED:
+        return reason.replace(pdf_tables.NOT_IMPORTED, "")
     if "损坏" in reason and "加密" in reason:
         return "文件损坏、加密或不是能识别的表格"
     if "密码" in reason or "加密" in reason:
@@ -2334,7 +2399,7 @@ def _note_rows(payload, suffix):
 
 
 def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False, long_numbers=True, unit_statement=None,
-          **options):
+          source_name="", **options):
     """Parse a package; a second pass applies another member's currency note.
 
     A member table without a currency column keeps the CNY default only when
@@ -2348,12 +2413,15 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
     package's own notes and defaulted members under UPLOAD_NOTES_KEY.
 
     ``structure_reading`` reads an ordinary member like the same table alone
-    (table_structure_reading); trial members keep their own rules.
+    (table_structure_reading); trial members keep their own rules. ``source_name`` is the package's own file name.
     """
     enabled = (profile in table_import.ARCHIVE_STRUCTURE_PROFILES
                and not options.get("_trial_members") and structure_reading)
-    with (table_import.table_structure_reading.reading(enabled), table_import.long_number_reading.reading(long_numbers),
-          table_import.unit_statement_reading.reading(unit_statement)):
+    signs = options.get("amount_sign")
+    spelling = table_import.table_structure_reading.current_reversal_words(enabled, signs)
+    with (table_import.table_structure_reading.reading(enabled, days=signs, reversal_spelling=spelling),
+          table_import.long_number_reading.reading(long_numbers),
+          table_import.unit_statement_reading.reading(unit_statement), table_import.table_structure_reading.packed_in(source_name)):
         plan = _parse_with_notes(source, profile, upload_notes=upload_notes, **options)
         unit_read = table_import.unit_statement_reading.version()
     if isinstance(plan, dict):
@@ -2364,24 +2432,271 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
     return plan
 
 
+_MEMBER_MAPPINGS = contextvars.ContextVar("member_mappings", default=None)
+MEMBER_MAPPING = "mapped_by_user"  # on a document: the user chose the columns of this file
+
+
+@contextmanager
+def member_mappings(chosen):
+    """Read with the columns the user chose for single files: {member_path: (mode, mapping)}; every other file is read as ever."""
+    token = _MEMBER_MAPPINGS.set(chosen or None)
+    try:
+        yield
+    finally:
+        _MEMBER_MAPPINGS.reset(token)
+
+
+def _mapped_by_user(path):
+    """The user's (mode, mapping) for one file of the package, or None. A sheet stands for its workbook."""
+    for member, chosen in (_MEMBER_MAPPINGS.get() or {}).items():
+        if member == path or member.startswith(path + "/"):
+            return chosen
+    return None
+
+
+def _check_member_mapping(part, mapping, trade_no):
+    """The file must be read by exactly the columns named, or the preview is refused; nothing falls back in silence."""
+    tables = [document for document in part["documents"] if document.get("header_rows")]
+    if len(tables) != 1 or len(tables[0]["header_rows"]) != 1:
+        raise table_import.ModelColumnError("这份文件含多张表或多段表头，请单独导入该文件后核对字段")
+    read = {(entry["field"], entry["column"]) for entry in part["mapping_evidence"]}
+    if trade_no and ("trade_no", trade_no) not in read:
+        raise table_import.ModelColumnError("压缩包内的流水号列按原表读取，如需改选请单独导入该文件")
+    if any(pair not in read for pair in mapping.items()):
+        raise table_import.ModelColumnError("所选列未能用于这份文件，请单独导入该文件后核对字段")
+    tables[0][MEMBER_MAPPING] = True
+
+
+# Stand among the noted members of an upload for how its members write D and J; no path holds a NUL.
+# 单位：万元 in a file without payments (说明.csv), as one note of the upload: the file and the unit.
+UNIT_NOTE = "\0unit\0"
+LETTER_NOTES = {"pair": "\0dj", "debit": "\0dc"}
+
+
+@contextmanager
+def _letters_elsewhere(facts):
+    token = table_import.table_amount_sign.PINYIN_ELSEWHERE.set(facts)
+    try:
+        yield
+    finally:
+        table_import.table_amount_sign.PINYIN_ELSEWHERE.reset(token)
+
+
 def _parse_with_notes(source, profile, upload_notes=None, **options):
-    found = {"notes": {}, "defaulted": set()}
-    plan = _parse(source, profile, _collect=found, **options)
+    found = {"notes": {}, "defaulted": set(), "letters": {}, "units": {}}
+    told_units = [tuple(note[len(UNIT_NOTE):].split("\0")) for note in upload_notes or () if note.startswith(UNIT_NOTE)]
+    told = frozenset(fact for fact, note in LETTER_NOTES.items() if note in (upload_notes or ()))
+    upload_notes = None if upload_notes is None else [path for path in upload_notes if path not in LETTER_NOTES.values() and not path.startswith(UNIT_NOTE)]
+    with _letters_elsewhere(told), unit_captions.elsewhere(told_units):
+        plan = _parse(source, profile, _collect=found, **options)
     notes = list(found["notes"]) if upload_notes is None else [
         *upload_notes, *(path for path in found["notes"] if path not in upload_notes)]
     needed = {path: next(other for other in notes if other != path)
               for path in found["defaulted"] if any(other != path for other in notes)}
-    collected = {"notes": list(found["notes"]), "defaulted": sorted(found["defaulted"])}
-    if not needed:
+    # A member that writes only D is read again as the others use the letter (table_amount_sign.pinyin_facts).
+    facts = frozenset().union(told, *found["letters"].values())
+    lone = [path for path, own in found["letters"].items() if "lone" in own]
+    turned = bool(lone and "pair" in facts and any(facts - {"lone"} - told - found["letters"][path] for path in lone))
+    units = [*told_units, *(note for note in found["units"].items() if note not in told_units)]
+    collected = {"notes": [*found["notes"], *(f"{UNIT_NOTE}{path}\0{unit}" for path, unit in found["units"].items()), *(note for fact, note in LETTER_NOTES.items() if fact in facts - told)],
+                 "defaulted": sorted(found["defaulted"]), "lone": lone}
+    if not needed and not turned and units == told_units:
         plan[UPLOAD_NOTES_KEY] = collected
         return plan
     if plan.get("_details_pool") is not None:
         plan["_details_pool"].close()
     if plan.get("_plan_store") is not None:
         plan["_plan_store"].close()
-    plan = _parse(source, profile, _member_notes=needed, **options)
+    with _letters_elsewhere(facts if turned else told), unit_captions.elsewhere(units):
+        plan = _parse(source, profile, _member_notes=needed, **options)
     plan[UPLOAD_NOTES_KEY] = collected
     return plan
+
+
+def read_leaf(payload, path, suffix, *, profile, as_pdf=False, details_pool=None, books=None, member_retention=None,
+              member_isolation=None, narrative_decisions=False, trial_members=False, ordinary_source_posting=False,
+              transaction_status_policy=None, foreign_elsewhere=None, collect=False, amount_sign=False):
+    """The plan of one table member, from its bytes and the reading settings alone.
+
+    It knows nothing of the other members, so member_readers may run it in another process. ``found``: what the
+    member states for the rest of the upload (``_parse_with_notes``). ``reason``: why it is retained unread.
+    ``unread``: whether the reading failed and the member is only kept.
+    """
+    found, reason, unread = {}, None, False
+
+    def leaf(part, intake=False):
+        return {"part": part, "intake": intake, "found": found, "reason": reason, "unread": unread}
+
+    try:
+        if not books and member_retention == MEMBER_RETENTION_POLICY and suffix in {".csv", ".tsv", ".txt"}:
+            from .services import trial_delayed_pair
+            if settlement_header := trial_delayed_pair.declaration_header(payload):
+                return leaf(_settlement_intake(payload, path, settlement_header), intake=True)
+            if suffix == ".txt" and (statement := trial_delayed_pair.scope_statement(payload)):
+                return leaf(_reference_scope_intake(payload, path, statement), intake=True)
+            if (narrative_decisions and suffix == ".txt"
+                    and (description := _trial_narrative_note(payload, path)) is not None):
+                return leaf(description, intake=True)
+        # XLS always goes through the typed BIFF reader, even
+        # when its bytes resemble a recognized auxiliary CSV.
+        header, encoding = (books.rows[1], books.encoding) if books else ([], None) if suffix == ".xls" else _header(payload)
+        delimiter = ","
+        decoded_csv = None
+        if profile in table_import.SOURCE_CONTRACT_PROFILES and suffix in {".csv", ".tsv", ".txt"}:
+            decoded_csv = table_import._DecodedCSV(payload, suffix, profile)
+            header = [cell.strip() for cell in decoded_csv.header]
+            encoding, delimiter = decoded_csv.encoding, decoded_csv.delimiter
+        if (profile not in EVIDENCE_PROFILES and profile not in table_import.NATIVE_OBSERVATION_PROFILES
+                and len(header) == len(feedback_import.COLUMNS)
+                and frozenset(header) == frozenset(feedback_import.COLUMNS)):
+            # Generic mapping cannot downgrade a verified profile's
+            # cancellation/identity semantics inside a new envelope.
+            raise table_import.TableImportError("新反馈包包含需使用原规则的旧版交易表，整包未接纳；未降级解释资金记录")
+        native_observations = profile in table_import.NATIVE_OBSERVATION_PROFILES
+        role, source_auxiliary = _auxiliary_role(header, profile)
+        if member_retention == MEMBER_RETENTION_POLICY and len(header) != len(set(header)):
+            role, source_auxiliary = None, False
+        member_profile = (profile if profile in EVIDENCE_PROFILES or profile in {GUARDED_PROFILE, PRECISE_PROFILE, REFERENCE_ROLE_PROFILE, OPTIONAL_REFERENCE_PROFILE, TIME_ROLE_PROFILE, ZONED_PROFILE, SOURCE_CONTRACT_PROFILE, SOURCE_TEXT_PROFILE, BANK31_VARIANT_PROFILE, SOURCE_LEDGER_PROFILE, POSTING_PAIR_PROFILE, AUXILIARY_SCOPE_PROFILE, NATIVE_OBSERVATION_PROFILE, UNORIENTED_PROFILE, NATIVE31_PROFILE, SOURCE_OBSERVATION_PROFILE, AUXILIARY_ROWS_PROFILE, *BANK_SOURCE_CSV_PROFILES} else
+                          table_import.ARCHIVE_MEMBER_PROFILE if profile == HEADER_PROFILE
+                          else table_import.IDENTITY_PROFILE)
+        if role or member_profile != profile:
+            decoded_csv = None
+        declared = None
+        if member_retention == MEMBER_RETENTION_POLICY:
+            declared = (_scoped_note(payload, path) if suffix == ".txt" else None)
+            if declared is None and suffix in {".csv", ".tsv", ".txt"}:
+                declared = _declared_intake_table(payload, path, header, encoding, delimiter)
+        if declared is not None:
+            return leaf(declared, intake=True)
+        strict_pairing = (frozenset({table_import.BANK_FEEDBACK_32_COLUMNS, *(
+            (frozenset(feedback_import.COLUMNS),) if profile in EVIDENCE_PROFILES or native_observations else ())})
+            if profile in CANCELLATION_PROFILES and suffix == ".csv" else frozenset())
+
+        # The reference policy reads the transaction number by its own column.
+        by_hand, chosen_number = _mapped_by_user(path), None
+        if by_hand is not None:
+            if role:
+                raise table_import.ModelColumnError("这份文件不是流水表，不能改选字段")
+            chosen = dict(by_hand[1])
+            if profile in REFERENCE_PROFILES:
+                chosen_number = chosen.pop("trade_no", None)
+            by_hand = {"mode": by_hand[0], "mapping": chosen, "_manual_mapping_evidence": True}
+
+        def member_parse(**extra):
+            return table_import.parse(
+                        io.BytesIO(payload), suffix=suffix, _pdf=as_pdf,
+                        profile=member_profile,
+                        _ordinary_source_posting=ordinary_source_posting,
+                        reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
+                                          if profile in REFERENCE_PROFILES else None),
+                        _details_pool=details_pool,
+                        _defer_occurrence_binding=profile in EVIDENCE_PROFILES,
+                        _retain_csv_format=profile in CANCELLATION_PROFILES and suffix == ".csv",
+                        _trial_archive_member=trial_members and suffix in {".csv", ".xlsx"},
+                        transaction_status_policy=transaction_status_policy,
+                        _foreign_elsewhere=foreign_elsewhere,
+                        _report_currency_notes=collect,
+                        _structure_reading=table_import.table_structure_reading.active(),
+                        _source_name=path.rsplit("/", 1)[-1],
+                        **{"_decoded_csv": decoded_csv, "_amount_sign": amount_sign,
+                           "_strict_pairing": strict_pairing, **(by_hand or {}), **extra})
+        with table_import.member_scope(path), localcontext() as context:
+            if profile in CANCELLATION_PROFILES:
+                context.prec = max(context.prec, 50)
+            part = (_auxiliary(payload, path, header, encoding, role, evidence=profile in EVIDENCE_PROFILES and not source_auxiliary,
+                               native_observations=native_observations, delimiter=delimiter) if role
+                    else table_import.parse(
+                        io.BytesIO(payload), suffix=suffix, _pdf=as_pdf,
+                        profile=member_profile,
+                        _ordinary_source_posting=ordinary_source_posting,
+                        reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
+                                          if profile in REFERENCE_PROFILES else None),
+                        _details_pool=details_pool,
+                        _defer_occurrence_binding=profile in EVIDENCE_PROFILES,
+                        _retain_csv_format=profile in CANCELLATION_PROFILES and suffix == ".csv",
+                        _decoded_csv=decoded_csv,
+                        _trial_archive_member=trial_members and suffix in {".csv", ".xlsx"},
+                        transaction_status_policy=transaction_status_policy,
+                        _foreign_elsewhere=foreign_elsewhere,
+                        _report_currency_notes=collect,
+                        _amount_sign=amount_sign, _strict_pairing=strict_pairing,
+                        # Read like the same table alone (F25 reads the member's name).
+                        _structure_reading=table_import.table_structure_reading.active(),
+                        _long_numbers=table_import.long_number_reading.active(),
+                        _source_name=path.rsplit("/", 1)[-1], **(by_hand or {})))
+        if by_hand is not None:
+            _check_member_mapping(part, by_hand["mapping"], chosen_number)
+        if collect and not role:
+            if part.pop("_currency_note", None):
+                found["notes"] = True
+            found["letters"] = part.pop("_pinyin", frozenset())
+            if unit := part.pop("_unit_note", None):
+                found["units"] = unit
+            if part.pop("_default_cny", False):
+                found["defaulted"] = True
+        elif collect and suffix in {".csv", ".tsv", ".txt"}:
+            # Auxiliary members (account lists, notes) are read whole.
+            if table_import._preamble_withholds_cny(note := _note_rows(payload, suffix)):
+                found["notes"] = True
+            if table_import.table_structure_reading.units_beside() and (stated := unit_captions.of_notes(note)):
+                found["units"] = stated[1]
+        if role and profile in table_import.AUXILIARY_ROWS_ARCHIVE_PROFILES:
+            part["documents"][0]["columns"] = table_import._columns(header, profile)
+        if role and member_retention == MEMBER_RETENTION_POLICY:
+            document = part["documents"][0]
+            intake_role = _intake_aux_role(header, role)
+            if intake_role != role:
+                _declare_intake_role(part, intake_role)
+        if profile in CANCELLATION_PROFILES and not role and suffix == ".csv":
+            strict = part.get("profile") not in table_import.TRIAL_TABLE_PROFILES
+
+            def reparse(overrides):
+                with table_import.member_scope(path), localcontext() as context:
+                    context.prec = max(context.prec, 50)
+                    again = member_parse(_decoded_csv=None, _amount_sign_overrides=overrides)
+                for key in ("_currency_note", "_default_cny", "_unit_note"):
+                    again.pop(key, None)
+                return again
+            try:
+                # B3/H1: the strict pairing reads its rows first;
+                # the rows it leaves go on through the reading.
+                if strict:
+                    part = table_cancellations.resolve_strict(
+                        part, payload, reparse, record=True,
+                        allow_feedback28=profile in EVIDENCE_PROFILES or native_observations,
+                        csv_format=part.get("_csv_format"))
+                elif (fallback := part.pop(table_import.table_amount_sign.FALLBACK, None)) and (
+                        fallback["extra"]):
+                    explicit = part.get(table_import.statement_evidence.PLAN_FLAG, False)
+                    interval_read = part.get(table_import.return_interval.PLAN_FLAG, False)
+                    part = reparse({"direction": {**fallback["base"]["direction"], **fallback["extra"]},
+                                    "status": fallback["base"]["status"]})
+                    if explicit:
+                        part[table_import.statement_evidence.PLAN_FLAG] = explicit
+                    if interval_read:
+                        part[table_import.return_interval.PLAN_FLAG] = interval_read
+            finally:
+                part.pop("_csv_format", None)
+                part.pop(table_import.table_amount_sign.FALLBACK, None)
+        else:
+            part.pop("_csv_format", None)
+            part.pop(table_import.table_amount_sign.FALLBACK, None)
+    except table_import.ModelColumnError:
+        # A frozen reading that does not fit is no damaged member.
+        raise
+    except table_import.TableImportError as error:
+        if _mapped_by_user(path) is not None:
+            # Columns that do not fit are the user's to correct; the file itself is not damaged.
+            raise table_import.ModelColumnError(str(error)) from None
+        unread = True
+        if member_retention == MEMBER_RETENTION_POLICY and str(error) in _UNREADABLE_MEMBER_ERRORS:
+            part = _unreadable_member(payload, path)
+        elif member_isolation and str(error) not in _PACKAGE_MEMBER_ERRORS:
+            reason = str(error)
+            part = _unreadable_member(payload, path, reason=str(error), policy=member_isolation)
+        else:
+            raise
+    return leaf(part)
 
 
 def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, member_retention=None,
@@ -2415,9 +2730,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
         from .import_staging import stage_plan
         stage_plan(plan)
     budget = {"members": 0, "bytes": 0}
-    member_limit = EVIDENCE_MAX_MEMBERS if profile in EVIDENCE_PROFILES else MAX_MEMBERS
+    member_limit, expanded_limit = _entry_limits(profile)
     record_limit = EVIDENCE_MAX_RECORDS if profile in EVIDENCE_PROFILES else MAX_RECORDS
-    expanded_limit = EVIDENCE_MAX_EXPANDED_BYTES if profile in EVIDENCE_PROFILES else MAX_EXPANDED_BYTES
     seen = set()
     selected = False
     retained = {}  # member path -> why it was retained without being read
@@ -2456,6 +2770,9 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
         if questions := part.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT):
             counted = table_import.table_structure_reading.TOTAL_QUESTION_COUNT
             plan[counted] = plan.get(counted, 0) + questions
+        beside = table_import.table_structure_reading.BESIDE
+        for old_path, *place in part.get(beside, ()):
+            plan.setdefault(beside, []).append((prefix if old_path in {"table.csv", prefix} else f"{prefix}/{old_path}", *place))
         # Rows the same-class identity reading marks, counted per member (I1).
         for field, count in (part.get(table_import.identity_complement.QUESTION_COUNTS) or {}).items():
             marks = plan.setdefault(table_import.identity_complement.QUESTION_COUNTS, {})
@@ -2517,11 +2834,122 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                 plan["_plan_store"].member_note_encoded_bytes += details_pool._memory_bytes + details_pool._spool_bytes
                 details_pool.close()
 
+    readers, waiting, held = None, deque(), 0
+
+    def begin(path, prefix, payload, suffix, as_pdf):
+        """Read a table member, here or beside the others; what it holds is merged in the archive's order."""
+        arguments = dict(path=path, suffix=suffix, profile=profile, as_pdf=as_pdf,
+                         member_retention=member_retention, member_isolation=member_isolation,
+                         narrative_decisions=narrative_decisions, trial_members=trial_members,
+                         ordinary_source_posting=ordinary_source_posting,
+                         transaction_status_policy=transaction_status_policy,
+                         foreign_elsewhere=(_member_notes or {}).get(path), collect=_collect is not None,
+                         amount_sign=amount_sign)
+        job = None
+        # A PDF starts a reader of its own; an archive of books is read as one.
+        if readers is not None and not as_pdf and (cost := member_readers.member_cost(payload, suffix)) is not None:
+            while waiting and not readers.fits(cost):
+                run_first()
+            if readers.fits(cost):
+                job = readers.submit({**arguments, "packed": details_pool is not None}, payload, cost)
+
+        def finish():
+            try:
+                answer = job.result() if job is not None else None
+                if answer is not None:
+                    leaf, marks = answer
+                    member_readers.take_marks(marks)
+                else:
+                    leaf = read_leaf(payload, **arguments, details_pool=working_pool(), books=books)
+                take(leaf, path, prefix, as_pdf)
+            finally:
+                if job is not None:
+                    readers.release(job)
+        in_turn(finish, job, len(payload))
+
+    def take(leaf, path, prefix, as_pdf):
+        part, found = leaf["part"], leaf["found"]
+        row_readers.add(leaf.get("rows_read", ()))
+        for kind in ("notes", "letters", "units"):
+            if kind in found:
+                _collect[kind][path] = found[kind]
+        if "defaulted" in found:
+            _collect["defaulted"].add(path)
+        if leaf["reason"] is not None:
+            retained[path] = leaf["reason"]
+            if as_pdf:
+                plan[PDF_MEMBERS_KEY][path] = leaf["reason"]
+        if leaf["intake"]:
+            merge(part, path, prefix)
+            return
+        if observed := part.pop(table_import.statement_evidence.PLAN_FLAG, None):
+            plan[table_import.statement_evidence.PLAN_FLAG] = observed
+        if interval_read := part.pop(table_import.return_interval.PLAN_FLAG, None):
+            plan[table_import.return_interval.PLAN_FLAG] = interval_read
+        if part.pop(table_import.BALANCE_AFFECTED, None):
+            plan[table_import.BALANCE_AFFECTED] = True
+        if (affected := part.pop(table_import.table_amount_sign.AFFECTED, None)) is not None:
+            if table_import.table_amount_sign.earlier(amount_sign):
+                plan[table_import.table_amount_sign.PLAN_VERSION] = amount_sign
+            # Present: the reading read a member; True: it changed one.
+            plan[table_import.table_amount_sign.AFFECTED] = (
+                plan.get(table_import.table_amount_sign.AFFECTED, False) or affected)
+        merge(part, path, prefix)
+
+    def run_first():
+        nonlocal held
+        _, action, size = waiting.popleft()
+        held -= size
+        try:
+            action()
+        except BaseException:
+            # Members after the one that fails are not read any more, as when one is read after the other.
+            waiting.clear()
+            raise
+
+    def in_turn(action, job=None, size=0):
+        """Run ``action`` after those of all earlier members. ``size``: the bytes it keeps until then."""
+        nonlocal held
+        waiting.append((job, action, size))
+        held += size
+        running = sum(job is not None for job, _, _ in waiting)
+        while waiting and (waiting[0][0] is None or waiting[0][0].done.is_set() or held > _WAITING_BYTES
+                           or running > readers.count):
+            running -= waiting[0][0] is not None
+            run_first()
+
+    def keep(path, prefix, planned, payload, *args, **options):
+        in_turn(lambda: merge(planned(payload, *args, **options), path, prefix), size=len(payload))
+
+    def note(key, path, value):
+        in_turn(lambda: plan.setdefault(key, {}).update({path: value}))
+
+    @contextmanager
+    def side_by_side(archive, depth):
+        nonlocal readers
+        if depth or books:
+            yield
+            return
+        entries = [info for info in archive.infolist() if not info.is_dir()]
+        tables = sum(PurePosixPath(info.filename).suffix.lower() in _SPLIT_SUFFIXES for info in entries)
+        # A nested archive may hold several tables.
+        nested = any(info.filename.lower().endswith((".zip", ".rar", ".7z")) for info in entries)
+        with member_readers.for_archive(sum(info.file_size for info in entries), tables > 1 or nested) as readers:
+            try:
+                yield
+            except Exception:
+                # What is wrong with the archive comes after an earlier member's own error.
+                while waiting:
+                    run_first()
+                raise
+            while waiting:
+                run_first()
+
     def visit(stream, prefix="", depth=0, shown_prefix=""):
         try:
             # A nested archive arrives already decoded and verified (SpooledArchive).
             with (stream if isinstance(stream, rar_archive.SpooledArchive)
-                  else rar_archive.open_archive(stream, decoded_limit=max(expanded_limit - budget["bytes"], 0))) as archive:
+                  else rar_archive.open_archive(stream, decoded_limit=max(expanded_limit - budget["bytes"], 0))) as archive, side_by_side(archive, depth):
                 local = set()
                 if not depth:
                     import_progress.expect(sum(info.file_size for info in archive.infolist() if not info.is_dir()), archive=True)
@@ -2545,7 +2973,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     shown = display_name(info).rstrip("/")
                     shown_path = f"{shown_prefix}/{shown}" if shown_prefix else shown
                     if shown_path != path:
-                        plan.setdefault(MEMBER_NAMES_KEY, {})[path] = shown_path
+                        note(MEMBER_NAMES_KEY, path, shown_path)
                     if path in seen:
                         raise table_import.TableImportError("反馈包成员来源位置冲突")
                     seen.add(path)
@@ -2571,16 +2999,26 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     # The complete, size-checked payload owns these bytes now.
                     # Keep no second chunk buffer through member interpretation.
                     chunks.clear()
-                    import_progress.next_member(0 if depth else size)
-                    if member_isolation and not metadata:
+                    in_turn(partial(import_progress.next_member, 0 if depth else size))
+                    as_pdf = (member_isolation and not metadata and suffix in {".pdf", ".xls"} and pdf_tables.is_pdf(payload)
+                              and not (pdf_member_observations or trial_members))
+                    if as_pdf:
+                        # A text PDF is read as its tables, as the same file alone. A session
+                        # previewed before that has a profile that only keeps it.
+                        as_pdf = profile in XLS_EVIDENCE_PROFILES
+                        note(PDF_MEMBERS_KEY, path, pdf_tables.READING if as_pdf else PDF_MEMBER_KEPT)
+                    if as_pdf:
+                        note("_member_readings", path, pdf_tables.READING)
+                        suffix = ".xls"
+                    elif member_isolation and not metadata:
                         # A workbook is read by its leading bytes; the name stays the member path.
                         if reading := table_xls.reading_kind(io.BytesIO(payload), suffix):
-                            plan.setdefault("_member_readings", {})[path] = reading
+                            note("_member_readings", path, reading)
                         suffix = table_xls.detected_suffix(payload, suffix)
                     if metadata:
                         # Never read as a table: retained without a flow or a failure.
                         retained[path] = SYSTEM_METADATA_REASON
-                        merge(import_attachments.plan(payload, path, system_metadata=True), path, prefix)
+                        keep(path, prefix, import_attachments.plan, payload, path, system_metadata=True)
                     elif (suffix == ".zip" or suffix == ".rar" and rar_archive.is_rar(io.BytesIO(payload))
                           or member_isolation and suffix == ".7z" and rar_archive.is_7z(io.BytesIO(payload))):
                         if depth >= MAX_DEPTH:
@@ -2594,178 +3032,22 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                                            max(member_limit - budget["members"], 0))
                             if problem:
                                 retained[path] = problem
-                                merge(_unreadable_member(payload, path, reason=problem, policy=member_isolation), path, prefix)
+                                keep(path, prefix, _unreadable_member, payload, path, reason=problem, policy=member_isolation)
                                 nested = None
                         if nested is not None:
                             visit(nested, path, depth + 1, shown_path)
                     elif suffix == ".pdf" and pdf_member_observations and member_retention == MEMBER_RETENTION_POLICY:
-                        part = pdf_text_observations.archive_plan(payload, path) or import_attachments.plan(payload, path)
-                        merge(part, path, prefix)
+                        keep(path, prefix, lambda payload, path: pdf_text_observations.archive_plan(payload, path)
+                             or import_attachments.plan(payload, path), payload, path)
                     elif suffix not in (".csv", ".tsv", ".txt", ".xlsx") and not (
-                            suffix == ".xls" and profile in XLS_EVIDENCE_PROFILES):
-                        merge(import_attachments.plan(payload, path), path, prefix)
+                            suffix == ".xls" and profile in XLS_EVIDENCE_PROFILES
+                            or suffix == ".pdf" and member_isolation and not payload):
+                        keep(path, prefix, import_attachments.plan, payload, path)
                     elif member_isolation and not payload:
                         retained[path] = EMPTY_MEMBER_REASON
-                        merge(_unreadable_member(payload, path, reason=EMPTY_MEMBER_REASON, policy=member_isolation), path, prefix)
+                        keep(path, prefix, _unreadable_member, payload, path, reason=EMPTY_MEMBER_REASON, policy=member_isolation)
                     else:
-                        try:
-                            if not books and member_retention == MEMBER_RETENTION_POLICY and suffix in {".csv", ".tsv", ".txt"}:
-                                from .services import trial_delayed_pair
-                                if settlement_header := trial_delayed_pair.declaration_header(payload):
-                                    merge(_settlement_intake(payload, path, settlement_header), path, prefix)
-                                    payload = None
-                                    continue
-                                if suffix == ".txt" and (statement := trial_delayed_pair.scope_statement(payload)):
-                                    merge(_reference_scope_intake(payload, path, statement), path, prefix)
-                                    payload = None
-                                    continue
-                                if (narrative_decisions and suffix == ".txt"
-                                        and (description := _trial_narrative_note(payload, path)) is not None):
-                                    merge(description, path, prefix)
-                                    payload = None
-                                    continue
-                            # XLS always goes through the typed BIFF reader, even
-                            # when its bytes resemble a recognized auxiliary CSV.
-                            header, encoding = (books.rows[1], books.encoding) if books else ([], None) if suffix == ".xls" else _header(payload)
-                            delimiter = ","
-                            decoded_csv = None
-                            if profile in table_import.SOURCE_CONTRACT_PROFILES and suffix in {".csv", ".tsv", ".txt"}:
-                                decoded_csv = table_import._DecodedCSV(payload, suffix, profile)
-                                header = [cell.strip() for cell in decoded_csv.header]
-                                encoding, delimiter = decoded_csv.encoding, decoded_csv.delimiter
-                            if (profile not in EVIDENCE_PROFILES and profile not in table_import.NATIVE_OBSERVATION_PROFILES
-                                    and len(header) == len(feedback_import.COLUMNS)
-                                    and frozenset(header) == frozenset(feedback_import.COLUMNS)):
-                                # Generic mapping cannot downgrade a verified profile's
-                                # cancellation/identity semantics inside a new envelope.
-                                raise table_import.TableImportError("新反馈包包含需使用原规则的旧版交易表，整包未接纳；未降级解释资金记录")
-                            native_observations = profile in table_import.NATIVE_OBSERVATION_PROFILES
-                            role, source_auxiliary = _auxiliary_role(header, profile)
-                            if member_retention == MEMBER_RETENTION_POLICY and len(header) != len(set(header)):
-                                role, source_auxiliary = None, False
-                            member_profile = (profile if profile in EVIDENCE_PROFILES or profile in {GUARDED_PROFILE, PRECISE_PROFILE, REFERENCE_ROLE_PROFILE, OPTIONAL_REFERENCE_PROFILE, TIME_ROLE_PROFILE, ZONED_PROFILE, SOURCE_CONTRACT_PROFILE, SOURCE_TEXT_PROFILE, BANK31_VARIANT_PROFILE, SOURCE_LEDGER_PROFILE, POSTING_PAIR_PROFILE, AUXILIARY_SCOPE_PROFILE, NATIVE_OBSERVATION_PROFILE, UNORIENTED_PROFILE, NATIVE31_PROFILE, SOURCE_OBSERVATION_PROFILE, AUXILIARY_ROWS_PROFILE, *BANK_SOURCE_CSV_PROFILES} else
-                                              table_import.ARCHIVE_MEMBER_PROFILE if profile == HEADER_PROFILE
-                                              else table_import.IDENTITY_PROFILE)
-                            if role or member_profile != profile:
-                                decoded_csv = None
-                            declared = None
-                            if member_retention == MEMBER_RETENTION_POLICY:
-                                declared = (_scoped_note(payload, path) if suffix == ".txt" else None)
-                                if declared is None and suffix in {".csv", ".tsv", ".txt"}:
-                                    declared = _declared_intake_table(payload, path, header, encoding, delimiter)
-                            if declared is not None:
-                                merge(declared, path, prefix)
-                                payload = None
-                                continue
-                            strict_pairing = (frozenset({table_import.BANK_FEEDBACK_32_COLUMNS, *(
-                                (frozenset(feedback_import.COLUMNS),) if profile in EVIDENCE_PROFILES or native_observations else ())})
-                                if profile in CANCELLATION_PROFILES and suffix == ".csv" else frozenset())
-
-                            def member_parse(**extra):
-                                return table_import.parse(
-                                            io.BytesIO(payload), suffix=suffix, _pdf=False,
-                                            profile=member_profile,
-                                            _ordinary_source_posting=ordinary_source_posting,
-                                            reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
-                                                              if profile in REFERENCE_PROFILES else None),
-                                            _details_pool=details_pool,
-                                            _defer_occurrence_binding=profile in EVIDENCE_PROFILES,
-                                            _retain_csv_format=profile in CANCELLATION_PROFILES and suffix == ".csv",
-                                            _trial_archive_member=trial_members and suffix in {".csv", ".xlsx"},
-                                            transaction_status_policy=transaction_status_policy,
-                                            _foreign_elsewhere=(_member_notes or {}).get(path),
-                                            _report_currency_notes=_collect is not None,
-                                            _structure_reading=table_import.table_structure_reading.active(),
-                                            _source_name=path.rsplit("/", 1)[-1],
-                                            **{"_decoded_csv": decoded_csv, "_amount_sign": amount_sign,
-                                               "_strict_pairing": strict_pairing, **extra})
-                            with table_import.member_scope(path), localcontext() as context:
-                                if profile in CANCELLATION_PROFILES:
-                                    context.prec = max(context.prec, 50)
-                                working_pool()
-                                part = (_auxiliary(payload, path, header, encoding, role, evidence=profile in EVIDENCE_PROFILES and not source_auxiliary,
-                                                   native_observations=native_observations, delimiter=delimiter) if role
-                                        else table_import.parse(
-                                            io.BytesIO(payload), suffix=suffix, _pdf=False,
-                                            profile=member_profile,
-                                            _ordinary_source_posting=ordinary_source_posting,
-                                            reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
-                                                              if profile in REFERENCE_PROFILES else None),
-                                            _details_pool=details_pool,
-                                            _defer_occurrence_binding=profile in EVIDENCE_PROFILES,
-                                            _retain_csv_format=profile in CANCELLATION_PROFILES and suffix == ".csv",
-                                            _decoded_csv=decoded_csv,
-                                            _trial_archive_member=trial_members and suffix in {".csv", ".xlsx"},
-                                            transaction_status_policy=transaction_status_policy,
-                                            _foreign_elsewhere=(_member_notes or {}).get(path),
-                                            _report_currency_notes=_collect is not None,
-                                            _amount_sign=amount_sign, _strict_pairing=strict_pairing,
-                                            # Read like the same table alone (F25 reads the member's name).
-                                            _structure_reading=table_import.table_structure_reading.active(),
-                                            _long_numbers=table_import.long_number_reading.active(),
-                                            _source_name=path.rsplit("/", 1)[-1]))
-                            if _collect is not None and not role:
-                                if part.pop("_currency_note", None):
-                                    _collect["notes"][path] = True
-                                if part.pop("_default_cny", False):
-                                    _collect["defaulted"].add(path)
-                            elif _collect is not None and suffix in {".csv", ".tsv", ".txt"}:
-                                # Auxiliary members (account lists, notes) are read whole.
-                                if table_import._preamble_withholds_cny(_note_rows(payload, suffix)):
-                                    _collect["notes"][path] = True
-                            if role and profile in table_import.AUXILIARY_ROWS_ARCHIVE_PROFILES:
-                                part["documents"][0]["columns"] = table_import._columns(header, profile)
-                            if role and member_retention == MEMBER_RETENTION_POLICY:
-                                document = part["documents"][0]
-                                intake_role = _intake_aux_role(header, role)
-                                if intake_role != role:
-                                    _declare_intake_role(part, intake_role)
-                            if profile in CANCELLATION_PROFILES and not role and suffix == ".csv":
-                                strict = part.get("profile") not in table_import.TRIAL_TABLE_PROFILES
-
-                                def reparse(overrides):
-                                    with table_import.member_scope(path), localcontext() as context:
-                                        context.prec = max(context.prec, 50)
-                                        again = member_parse(_decoded_csv=None, _amount_sign_overrides=overrides)
-                                    for key in ("_currency_note", "_default_cny"):
-                                        again.pop(key, None)
-                                    return again
-                                try:
-                                    # B3/H1: the strict pairing reads its rows first;
-                                    # the rows it leaves go on through the reading.
-                                    if strict:
-                                        part = table_cancellations.resolve_strict(
-                                            part, payload, reparse, record=True,
-                                            allow_feedback28=profile in EVIDENCE_PROFILES or native_observations,
-                                            csv_format=part.get("_csv_format"))
-                                    elif (fallback := part.pop(table_import.table_amount_sign.FALLBACK, None)) and (
-                                            fallback["extra"]):
-                                        part = reparse({"direction": {**fallback["base"]["direction"], **fallback["extra"]},
-                                                        "status": fallback["base"]["status"]})
-                                finally:
-                                    part.pop("_csv_format", None)
-                                    part.pop(table_import.table_amount_sign.FALLBACK, None)
-                            else:
-                                part.pop("_csv_format", None)
-                                part.pop(table_import.table_amount_sign.FALLBACK, None)
-                        except table_import.ModelColumnError:
-                            # A frozen reading that does not fit is no damaged member.
-                            raise
-                        except table_import.TableImportError as error:
-                            if member_retention == MEMBER_RETENTION_POLICY and str(error) in _UNREADABLE_MEMBER_ERRORS:
-                                part = _unreadable_member(payload, path)
-                            elif member_isolation and str(error) not in _PACKAGE_MEMBER_ERRORS:
-                                retained[path] = str(error)
-                                part = _unreadable_member(payload, path, reason=str(error), policy=member_isolation)
-                            else:
-                                raise
-                        if part.pop(table_import.BALANCE_AFFECTED, None):
-                            plan[table_import.BALANCE_AFFECTED] = True
-                        if (affected := part.pop(table_import.table_amount_sign.AFFECTED, None)) is not None:
-                            # Present: the reading read a member; True: it changed one.
-                            plan[table_import.table_amount_sign.AFFECTED] = (
-                                plan.get(table_import.table_amount_sign.AFFECTED, False) or affected)
-                        merge(part, path, prefix)
+                        begin(path, prefix, payload, suffix, as_pdf)
                     payload = None
         except rar_archive.EncryptedArchive:
             raise table_import.TableImportError(ENCRYPTED_ARCHIVE_MESSAGE) from None

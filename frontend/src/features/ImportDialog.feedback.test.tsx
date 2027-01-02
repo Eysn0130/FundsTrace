@@ -122,7 +122,7 @@ describe('bank feedback ZIP import dialog', () => {
     await screen.findByRole('status', { name: '导入完成' });
     const status = screen.getByRole('status');
     expect(status.textContent).toContain('已保存 2 条记录 · 新增流水记录 0 条 · 重复 0 条');
-    expect(status.textContent).toContain('已配对冲正/撤销 2 条（双方均不计有效资金）');
+    expect(status.textContent).toContain('导入时已配对冲正/撤销 2 条（双方均不计有效资金）');
     expect(status.textContent).toContain('无资金变动 0 条 · 未计入资金流水 0 条');
     expect(screen.queryByText(/留存来源流水未计入有效统计/)).toBeNull();
     expect(client.commit).toHaveBeenCalledOnce();
@@ -233,7 +233,7 @@ describe('bank feedback ZIP import dialog', () => {
     const client = clientFor(); client.imports = vi.fn(async () => ({ case_id: '1', items: [record] }));
     render(<ImportHistoryDialog target={{ caseId: '1', name: '合成案件' }} client={client} scopeSignal={new AbortController().signal} onClose={vi.fn()} onOpen={vi.fn()} />);
     const article = (await screen.findByText('synthetic.zip')).closest('article')!;
-    expect(within(article).getByText(/新增流水记录 0 条 · 重复 0 条 · 已配对冲正\/撤销 2 条（双方均不计有效资金）/)).toBeTruthy();
+    expect(within(article).getByText(/新增流水记录 0 条 · 重复 0 条 · 导入时已配对冲正\/撤销 2 条（双方均不计有效资金）/)).toBeTruthy();
     expect(within(article).getByText('本案有 1 条留存来源流水未计入有效统计。')).toBeTruthy();
     expect(within(article).queryByText(/跳过|待复核|需复核/)).toBeNull();
   });
@@ -248,6 +248,54 @@ describe('bank feedback ZIP import dialog', () => {
     render(<ImportHistoryDialog target={{ caseId: '1', name: '合成案件' }} client={client} scopeSignal={new AbortController().signal} onClose={vi.fn()} onOpen={vi.fn()} />);
     expect(await screen.findByText(/已退回升级前的修订/)).toBeTruthy();
     expect(await screen.findByText(/升级重读/, { selector: 'p' })).toBeTruthy();
+  });
+
+  it('names the files and sheets an import left out, past three how many more, and nothing without any', async () => {
+    const table: NonNullable<ImportJob['result']>['table_summary'] = { profile: 'synthetic', record_total: 9, accepted: 2, unresolved: 7, non_monetary: 0,
+      non_transaction: 0, auxiliary: 0, reason_counts: {}, currency_totals: {}, members: [], member_names: { 'raw.csv': '合成登记.csv' } };
+    const failures = [{ member_path: 'raw.csv', reason: '未识别表头', rows: 3 }, { member_path: '网银.xls/worksheets/0002', reason: '网银.xls 第2张表：未识别表头', rows: 2 },
+      { member_path: '说明.docx', reason: '文件损坏、加密或不是能识别的表格' }, { member_path: 'c.csv', reason: '未识别表头' }, { member_path: 'd.csv', reason: '未识别表头' }];
+    const record = (name: string, count: number): ImportSession => ({ case_id: '1', import_id: `SYN-${count}`, filename: name, surface: 'v1', mode: 'B', mapping: preview.mapping,
+      stage: 'done', source_state: 'retained', source_available: true, recoverable: false, created_at: '2026-01-01T00:00:00Z', expires_at: null,
+      error_code: null, attempt: 1, request: null, result: { ...result(), feedback: undefined, table_summary: { ...table,
+        record_total: count > 2 ? 10 : 9, reason_counts: count > 2 ? { intake_member_unreadable: 1, non_business_attachment: 1 } : {}, member_failures: failures.slice(0, count) } } });
+    const client = clientFor(); client.imports = vi.fn(async () => ({ case_id: '1', items: [record('five.zip', 5), record('three.zip', 3), record('none.zip', 0)] }));
+    render(<ImportHistoryDialog target={{ caseId: '1', name: '合成案件' }} client={client} scopeSignal={new AbortController().signal} onClose={vi.fn()} onOpen={vi.fn()} />);
+    await screen.findByText('five.zip');
+    const listed = (name: string) => within(screen.getByText(name).closest('article')!).queryAllByRole('listitem').map(entry => entry.textContent);
+    const first = ['未导入：合成登记.csv（未识别表头）', '未导入：网银.xls 第2张表：未识别表头', '未导入：说明.docx（文件损坏、加密或不是能识别的表格）'];
+    expect([listed('five.zip'), listed('three.zip'), listed('none.zip')]).toEqual([[...first, '另有 2 个未导入'], first, []]);
+    // A file kept as one record is counted as a file, not among the records and undecided rows.
+    const text = (name: string) => screen.getByText(name).closest('article')!.textContent;
+    expect(text('five.zip')).toContain('已保存 8 条记录 · 4 个文件、1 个工作表未导入');
+    expect(text('five.zip')).toContain('未接纳为流水 6 条（含义未确定 6 条）');
+    expect(text('none.zip')).toContain('未接纳为流水 7 条（含义未确定 7 条）');
+    expect(text('none.zip')).not.toContain('未导入');
+  });
+
+  it('names the place of a table whose heading is not known, and leaves its rows among the undecided ones', async () => {
+    const table: NonNullable<ImportJob['result']>['table_summary'] = { profile: 'synthetic', record_total: 19, accepted: 2, unresolved: 17, non_monetary: 0,
+      non_transaction: 0, auxiliary: 0, reason_counts: { ambiguous_region_header: 17 }, currency_totals: {}, member_names: { 'raw.csv': '合成流水.csv' },
+      members: ['raw.csv', '网银.xlsx/worksheets/0002'].map(path => ({ member_path: path, role: 'table', sha256: '', size_bytes: 1, encoding: 'utf-8', row_count: 1 })),
+      documents: [{ member_path: '网银.xlsx/worksheets/0002', sheet: '明细', unread_columns: [{ header_row: 1, column: 7, heading: '经办意见' }, { header_row: 1, column: 8, heading: '' }] }],
+      unread_regions: [{ member_path: 'raw.csv', source_row: 10, rows: 9 }, { member_path: '网银.xlsx/worksheets/0002', source_row: 2, rows: 8 },
+        { member_path: '网银.xlsx/worksheets/0002', source_row: 2, rows: 8, columns: [9, 15] }] };
+    const record = (name: string, summary: typeof table): ImportSession => ({ case_id: '1', import_id: `SYN-${name}`, filename: name, surface: 'v1', mode: 'B', mapping: preview.mapping,
+      stage: 'done', source_state: 'retained', source_available: true, recoverable: false, created_at: '2026-01-01T00:00:00Z', expires_at: null,
+      error_code: null, attempt: 1, request: null, result: { ...result(), feedback: undefined, table_summary: summary } });
+    const one = { ...table!, member_names: undefined, documents: [], members: [{ ...table!.members[0], member_path: 'table.csv' }], unread_regions: [{ member_path: 'table.csv', source_row: 10, rows: 9 }] };
+    const client = clientFor(); client.imports = vi.fn(async () => ({ case_id: '1', items: [record('two.zip', table), record('one.csv', one)] }));
+    render(<ImportHistoryDialog target={{ caseId: '1', name: '合成案件' }} client={client} scopeSignal={new AbortController().signal} onClose={vi.fn()} onOpen={vi.fn()} />);
+    await screen.findByText('two.zip');
+    const article = (name: string) => screen.getByText(name).closest('article')!;
+    const listed = (name: string) => within(article(name)).queryAllByRole('listitem').map(entry => entry.textContent);
+    expect(listed('two.zip')).toEqual(['未计入：合成流水.csv 第 10 行起 9 行（表头认不出）', '未计入：网银.xlsx 工作表「明细」第 2 行起 8 行（表头认不出）',
+      '未计入：网银.xlsx 工作表「明细」第 2 行起 8 行的第 9 至 15 列（可能是并排的另一张表）']);
+    expect(article('two.zip').textContent).toContain('未读取的列：网银.xlsx 工作表「明细」「经办意见」、第 8 列');
+    expect(article('one.csv').textContent).not.toContain('未读取的列');
+    expect(listed('one.csv')).toEqual(['未计入：第 10 行起 9 行（表头认不出）']);
+    expect(article('two.zip').textContent).toContain('含义未确定 17 条');
+    expect(article('two.zip').textContent).not.toContain('未导入');
   });
 
   it('says in one line that an import interrupted by the last stop completed at startup', async () => {
@@ -265,6 +313,18 @@ describe('bank feedback ZIP import dialog', () => {
 });
 
 describe('bank feedback members not imported', () => {
+  it('names them in the list of imports, without what the system put into the ZIP', async () => {
+    const summary: FeedbackSummary = { ...feedback, not_imported: [{ member_path: 'synthetic/坏.csv', reason: 'invalid_encoding' }, { member_path: 'synthetic/.DS_Store', reason: 'system_metadata' }] };
+    const record: ImportSession = { case_id: '1', import_id: 'SYN-IMPORT', filename: 'synthetic.zip', surface: 'v1', mode: 'B', mapping: preview.mapping,
+      stage: 'done', source_state: 'retained', source_available: true, recoverable: false, created_at: '2026-01-01T00:00:00Z', expires_at: null,
+      error_code: null, attempt: 1, request: null, result: result(summary) };
+    const client = clientFor(); client.imports = vi.fn(async () => ({ case_id: '1', items: [record] }));
+    render(<ImportHistoryDialog target={{ caseId: '1', name: '合成案件' }} client={client} scopeSignal={new AbortController().signal} onClose={vi.fn()} onOpen={vi.fn()} />);
+    const article = (await screen.findByText('synthetic.zip')).closest('article')!;
+    expect(article.textContent).toContain('已保存 6 条记录 · 1 个文件未导入');
+    expect(within(article).getByRole('list', { name: '未导入的文件' }).textContent).toBe('未导入：synthetic/坏.csv（反馈包内成员的编码无法识别）');
+  });
+
   it('names each member not imported by its own reason and role', async () => {
     const notImported: FeedbackSummary = { ...feedback,
       reason_counts: { ...feedback.reason_counts, non_csv_member: 1, system_metadata: 1 },

@@ -10,9 +10,12 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 import assert from 'node:assert/strict';
+import { largeImport, requireLarge, rowsAsked } from './installed-large-import.mjs';
 
 assert.equal(process.platform,'win32');
 assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
+const largeRows=rowsAsked(process.env.FT_LARGE_IMPORT_ROWS);
+if(largeRows)console.log('FTQA large original bytes',requireLarge(largeRows));
 assert.equal(process.env.GITHUB_ACTIONS,'true');
 const install=path.join(process.env.RUNNER_TEMP,'FTModelTest');
 const root=path.join(process.env.LOCALAPPDATA,'FundsTrace','models');
@@ -138,6 +141,10 @@ async function checkFrozenBackend() {
   assert.equal(preview.http,200);
   assert.equal(preview.count,3);
   phase('wait for all preview cells');
+  // The review of a weak first answer looks at the table with its tools before it answers. On a runner with four slow
+  // processor cores that takes longer than the first version of this wait allowed, which knew only the blind vote.
+  const asked=Date.now();
+  let seen;
   const result=await until(async()=>{
     const row=await evaluate(`(async()=>{
       const r=await fetch(${JSON.stringify(preview.url)});
@@ -151,12 +158,13 @@ async function checkFrozenBackend() {
           column:d.column,basis:d.basis,status:d.status,admission:d.admission,first:d.first,review:d.review,
           threshold:d.gate.threshold,reviewAsked:d.material_counts.review_asked}))};
     })()`);
+    seen=row;
     assert.equal(row.http,200);
     // The preview precedes publication of its background plan. As in
     // import-workflow.mjs, zero missing replies is meaningful only once
     // every announced cell exists and has reached its terminal state.
     return row.planned && row.count===preview.count && row.pending===0 && !row.deciding && row;
-  },280000);
+  },1200000).finally(()=>console.log('FTQA preview cells after',Math.round((Date.now()-asked)/1000),'s',JSON.stringify(seen)));
   const {questions,decisions}=result;
   assert.equal(result.revision,preview.revision);
   assert.equal(questions.length,3);
@@ -312,6 +320,8 @@ async function run() {
   await verify(first);
   phase('offline import passed and entry hidden');
   await checkFrozenBackend();
+  // Only when asked for: a large synthetic import beside the loaded models, for computers below 24 GiB.
+  if(largeRows)await largeImport({rows:largeRows,evaluate,until,phase});
   await stop();
   phase('passed');
 }

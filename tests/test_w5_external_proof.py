@@ -86,10 +86,12 @@ def test_external_evidence_is_scoped_and_needs_distinct_own_entries(client, make
 
     monkeypatch.setattr(database, "q_raw", count_reads)
     assert balance_chain.closed_by_time(cid, spans * 25) == [False, True] * 25
-    # One count chooses how the ledgers are read, then one read answers all fifty spans. All records write
-    # precise nonzero seconds, so no source-precision lookup is needed.
+    # One count chooses how the ledgers are read, then one read answers all fifty spans, and one finds which numbers
+    # their rows name are cards of the ledgers themselves (own_transfers). All records write precise nonzero
+    # seconds, so no source-precision lookup is needed.
     counts = [sql for sql in queries if "account_flow_ids(?,?)) wanted" in sql]
-    assert (len(counts), len(queries)) == (1, 2)
+    cards = [sql for sql in queries if "from card_accounts" in sql]
+    assert (len(counts), len(cards), len(queries)) == (1, 1, 3)
 
 
 @pytest.mark.parametrize("clock,missing", [(DAY, True), (f"{DAY} 09:58", True), ("09:58:09", False)])
@@ -138,19 +140,25 @@ def test_third_ledger_can_contest_one_end_without_being_a_mirror_candidate(clien
     assert [row["mirror_role"] for row in items if row["amount"] == "100.00"] == [None] * 4
 
 
-@pytest.mark.parametrize("paid,received,first,last,expected", [
-    ("10:00:01", "10:00:30", "10:02:50", "10:02:51", (8, "354.00", 0)),
-    ("10:00:59", "10:00:30", "10:02:50", "10:02:51", (9, "454.00", 1)),
-    ("10:00", "10:00:30", "10:02:50", "10:02:51", (9, "454.00", 1)),
-    ("10:00:30", "10:00", "10:02:50", "10:02:51", (9, "454.00", 1)),
-    ("10:00", "10:00:30", "09:57:58", "09:57:59", (8, "354.00", 0)),
-    ("10:00", "10:00:30", "09:58:00", "09:58:01", (9, "454.00", 1)),
-    ("10:00", "10:00:30", "10:03:00", "10:03:01", (8, "354.00", 0)),
+@pytest.mark.parametrize("paid,received,first,last,inside", [
+    ("10:00:01", "10:00:30", "10:02:50", "10:02:51", False),
+    ("10:00:59", "10:00:30", "10:02:50", "10:02:51", True),
+    ("10:00", "10:00:30", "10:02:50", "10:02:51", True),
+    ("10:00:30", "10:00", "10:02:50", "10:02:51", True),
+    ("10:00", "10:00:30", "09:57:58", "09:57:59", False),
+    ("10:00", "10:00:30", "09:58:00", "09:58:01", True),
+    ("10:00", "10:00:30", "10:03:00", "10:03:01", False),
 ])
-def test_entire_written_time_of_both_records_bounds_the_w5_window(client, make_case, paid, received, first, last, expected):
+def test_entire_written_time_of_both_records_bounds_the_w5_window(client, make_case, paid, received, first, last, inside):
+    """Inside the envelope D's records contest the balances' proof. Outside it the proof stands, and since v39 the pair
+    waits because D writes transfers its two parties' books lack, minutes away (counter_records)."""
+    from app import mirror_pairs
+
     cid = make_case("SYN full precision of W5 envelope")
     directory_contrast(client, cid, "plain", paid=paid, received=received, first=first, last=last)
-    assert state(client, cid) == expected
+    assert state(client, cid) == (9, "454.00", 1)
+    reasons = mirror_pairs.unproven_reasons(cid)
+    assert (reasons.get("ledger_unclosed", 0), reasons.get("counter_records", 0)) == ((1, 0) if inside else (0, 1))
 
 
 def test_directory_competition_stays_in_its_own_currency_and_case(client, make_case):

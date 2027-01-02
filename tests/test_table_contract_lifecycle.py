@@ -31,7 +31,7 @@ def content(rows=None, *, headers=HEADERS):
     writer.writerow(headers)
     writer.writerows(rows if rows is not None else [
         ["2026-02-01 10:00:00", "SYN-OWN", "SYN-OTHER", "12.34", "CNY", "100", "87.66"],
-        ["2026-02-01 11:00:00", "SYN-OWN", "SYN-USD", "5.00", "USD", "-10.00", "-5.00"],
+        ["2026-02-01 11:00:00", "SYN-OWN", "SYN-USD1", "5.00", "USD", "-10.00", "-5.00"],
     ])
     return stream.getvalue().encode()
 
@@ -91,7 +91,7 @@ def test_transaction_balance_pair_recovers_actual_direction_and_round_trips_with
     assert [(row["payer_account"], row["payee_account"], row["amount"], row["balance"], row["currency"])
             for row in before] == [
         ("SYN-OWN", "SYN-OTHER", Decimal("12.34"), Decimal("87.66"), "CNY"),
-        ("SYN-USD", "SYN-OWN", Decimal("5.00"), Decimal("-5.00"), "USD"),
+        ("SYN-USD1", "SYN-OWN", Decimal("5.00"), Decimal("-5.00"), "USD"),
     ]
     records = source_records(client, cid, view["import_id"])
     assert all(record["disposition"] == "imported" and record["flow_id"] for record in records)
@@ -140,6 +140,9 @@ def test_balance_conflict_remains_visible_after_older_interpretation_and_package
             assert job["result"]["ok"] == 1 and record["disposition"] == "imported"
             if kind == "contract":
                 assert record["details"]["balance_basis"] == "same_entry_breakpoint"
+        elif contract_first:
+            # The older reading of the same physical row leaves only the balance break unsaid: that row again.
+            assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 1) and record["disposition"] == "duplicate"
         else:
             # The other reading of the same physical row stays visible instead of
             # booking it twice.
@@ -149,13 +152,14 @@ def test_balance_conflict_remains_visible_after_older_interpretation_and_package
             old_id, old_receipt = view["import_id"], job["result"]
     expected = facts(database, cid)
     assert len(expected) == 1 and expected[0]["amount"] == Decimal("10.00")
-    assert coverage(client, cid)["unresolved_records"] == 1
-    assert not coverage(client, cid)["financial_interpretation_complete"]
+    open_rows = int(not contract_first)
+    assert coverage(client, cid)["unresolved_records"] == open_rows
+    assert coverage(client, cid)["financial_interpretation_complete"] is contract_first
     repeated = (preview(client, cid, archive, "synthetic-repeat.zip") if legacy == "archive"
                 else profile_preview(client, cid, payload, monkeypatch, "funds-trace-table-v7"))
     assert complete(client, cid, repeated)["stage"] == "done"
     assert facts(database, cid) == expected
-    assert coverage(client, cid)["unresolved_records"] == 1
+    assert coverage(client, cid)["unresolved_records"] == open_rows
     assert client.get(f"/api/v1/cases/{cid}/imports/{old_id}").json()["result"] == old_receipt
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
     assert facts(database, restored) == expected

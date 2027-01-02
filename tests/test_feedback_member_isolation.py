@@ -82,8 +82,12 @@ def test_unreadable_members_are_listed_as_not_imported_and_the_rest_imports(clie
     job = complete(client, cid, view)
     assert job["stage"] == "done" and job["result"]["ok"] == 2
     assert job["result"]["feedback"]["not_imported"] == feedback["not_imported"]
-    totals = client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"]
-    assert totals == [{"currency": "CNY", "amount": "12.75"}]
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert stats["amount_totals"] == [{"currency": "CNY", "amount": "12.75"}]
+    # The unreadable member is a file of the case, not an undecided or skipped row; system metadata is neither.
+    cover, [batch] = stats["import_coverage"], client.get("/api/batches", params={"case_id": cid}).json()
+    assert (cover["unread_files"], cover["unread_file_records"], batch["files_unread"]) == (1, 1, 1)
+    assert batch["rows_skipped"] == job["result"]["skipped"]
 
 
 def test_a_package_with_members_other_than_csv_uploads_by_the_directory_rules(client):

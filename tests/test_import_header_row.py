@@ -6,10 +6,18 @@ from openpyxl import Workbook
 import pytest
 
 from app import db, table_import
-from app.services.decisions import import_queue, import_readings
+from app.services.decisions import import_assessed, import_queue, import_readings
 from test_automatic_table_import import preview
 from test_decisions_import_queue import asked_column, models, staged  # noqa: F401
 from test_folder_evidence import complete
+
+
+@pytest.fixture(autouse=True)
+def short_tables(monkeypatch):
+    # Three postings stand for a ledger here; test_import_assessed holds how many an amount really needs.
+    monkeypatch.setattr(import_assessed, "_MOVE_STEPS", 2)
+    monkeypatch.setattr(import_assessed, "_MOVE_SIZES", 2)
+
 
 HEAD = ["交易时间", "本方账号", "对方账号", "收支标志", "交易金额", "余额", "摘要"]
 ROWS = [["2026-01-01 10:01:00", "SYN-A", "SYN-B", "支出", "10.00", "90.00", "货款"],
@@ -22,7 +30,7 @@ def _head(**renamed):
     return [renamed.get(name, name) for name in HEAD]
 
 
-AMOUNT, TIME = _head(交易金额="本次数额"), _head(交易时间="本笔时间戳")
+AMOUNT, TIME = _head(交易金额="本方数额"), _head(交易时间="本笔时间戳")
 
 
 def _read(*lines):
@@ -58,12 +66,12 @@ def test_a_row_that_breaks_the_reading_or_the_balance_leaves_it_open():
 
 
 def test_two_columns_that_could_both_be_meant_leave_it_open():
-    head, rows = [*AMOUNT, "账面数额"], [[*row, row[4]] for row in ROWS]
+    head, rows = [*AMOUNT, "记账数额"], [[*row, row[4]] for row in ROWS]
     assert _read(head, *rows) is None
 
 
-@pytest.mark.parametrize("head", [HEAD, _head(交易金额="数字"), _head(交易金额="对方余额"), _head(交易金额="本次数额(美元)"),
-                                  _head(交易金额="本次数额", 交易时间="本笔时间戳")])
+@pytest.mark.parametrize("head", [HEAD, _head(交易金额="数字"), _head(交易金额="对方余额"), _head(交易金额="本方数额(美元)"),
+                                  _head(交易金额="本方数额", 交易时间="本笔时间戳")])
 def test_no_missing_column_or_none_that_could_be_it_is_no_heading(head):
     assert _read(head, *ROWS) is None
 
@@ -92,7 +100,7 @@ def test_a_table_without_a_known_heading_is_opened_asked_and_booked(
 
     models[1]["answer"] = lambda _role, text: (
         (field, 0.95) if asked_column(text) == f"C{column}" else ("NONE", 0.99))
-    _calibrate(client, monkeypatch, "amount__chain_closed", "trade_time__whole_column")
+    _calibrate(client, monkeypatch, "amount__chain_closed", "trade_time__only_date")
     case = make_case()
     content = {"csv": _csv, "xlsx": _xlsx, "zip": lambda *lines: _zip({"甲/明细.csv": _csv(*lines)})}[form](head, *ROWS)
     view = preview(client, case, content, filename=f"合成.{form}")
@@ -139,7 +147,8 @@ def test_a_heading_row_is_bound_to_its_original_and_parser(client, make_case, mo
         kept(case_id, import_id, revision, position, decision)
     monkeypatch.setattr(import_queue, "_stage", altered)
     view = preview(client, make_case(), _csv(TIME, *ROWS))
-    assert view["table_summary"]["documents"][0]["header_rows"] == []
+    # The rules open the row by themselves (F93), for the question alone: nothing of the refused decision is used.
+    assert view["table_summary"]["documents"][0]["header_rows"] == [1] and view["table_summary"]["accepted"] == 0
     assert not db.q_raw("select 1 from import_column_decisions")
 
 
@@ -241,7 +250,7 @@ def test_the_balance_rule_stops_at_its_time_when_it_settles_nothing(client, make
     from test_import_assessed_fields import _zip
 
     # Money headings the rule has to look at, and a balance that never closes.
-    head = ["交易时间", "本方账号", "对方账号", "收支标志", "本次数额", "本次结存数", "摘要"]
+    head = ["交易时间", "本方账号", "对方账号", "收支标志", "本方数额", "本次结存数", "摘要"]
     rows = [[f"2026-01-{i + 1:02d} 10:00:00", "SYN-A", "SYN-B", "支出", "1.00", f"{(i * 7919) % 97}.00", "货款"] for i in range(24)]
     looked, kept = [], import_queue._whole_region
     monkeypatch.setattr(import_queue, "_whole_region", lambda *args, **more: looked.append(1) or kept(*args, **more))

@@ -1,18 +1,19 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { ImportReviewPage, ImportReviewRecord, ImportOriginalCell, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
+import type { ImportJob, ImportReviewPage, ImportReviewRecord, ImportOriginalCell, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1 } from '../panel/host';
 import { linkAbortSignal } from '../panel/cancellation';
 import { feedbackReason, originalPlace } from './ImportDetails';
 import { ImportCellValue, ImportTable } from './ImportTable';
 import { ImportIcon } from './ImportTree';
 import { ImportFullValue } from './ImportFullValue';
+import { RowDirectionSelect, RowStatusSelect, TableAccountSelect, settleAccountsAlike, settleRowDirection, settleRowStatus, settleTableAccount, type RowStatus, type RowWay, type TableAccount } from './RowDirections';
 import { previewCells, previewHeadings, previewWidths } from './ImportDataPreview';
 
 const fields = ['source_row','trade_time','kind','counterparty','payer_name','payer_account','payee_name','payee_account','amount','currency','balance','summary','trade_no','payer_bank','payee_bank','channel','self_account','self_name'];
 const order = [0,1,2,8,9,-1,3,4,5,6,7,10,11,12,13,14,15,16,17];
 const baseColumns = order.map(index => index < 0 ? {field:'direction',heading:'交易方向',width:130,index} : {field:fields[index],heading:previewHeadings[index],width:previewWidths[index],index});
 baseColumns[3] = {...baseColumns[3],heading:'交易金额'};
-const moneyColumns = [3,11];
+const moneyFields = ['amount','balance'];
 const needsReview = (row: ImportReviewRecord) => row.disposition === 'review' || row.disposition === 'unresolved';
 function reasons(row: ImportReviewRecord) {
   return [...new Set([row.reason_code,...(row.details.validation_issues || '').split(','),...(row.details.review_reasons || '').split(',')].filter(Boolean))];
@@ -36,8 +37,8 @@ function cellText(cell: ImportOriginalCell) {
   return cell.kind==='boolean'?`${cell.value}（Excel布尔值）`:cell.kind==='error'?`${cell.value}（Excel类型异常）`:cell.value;
 }
 function rawValue(row: ImportReviewRecord, field: string, heading: string) {
-  const keys = field === 'counterparty' ? ['counter_name','counter_account'] : [field];
-  const cells = (row.original || []).filter(cell=>cell.fields.some(value=>keys.includes(value)));
+  const keys = field === 'counterparty' ? ['counter_name','counter_account'] : field === 'amount' ? ['amount','income_amt','expense_amt'] : [field];
+  const cells = (row.original || []).filter(cell=>cell.fields.some(value=>keys.includes(value)) && (field !== 'amount' || cell.value.trim()));
   return cells.map(cell=>['amount','balance'].includes(field) && cell.header !== heading ? `${cellText(cell)}（${cell.header}）` : cellText(cell)).join(' / ') || '—';
 }
 function issueText(row: ImportReviewRecord) {
@@ -99,9 +100,11 @@ function SignedAmountDetails({review}: {review:ImportSignedAmountReview}) {
 }
 
 /** One source-bound table: full-file filters and server-located issue positions. */
-export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssueBar,startInReview=false,allowCompare=false}: {
+export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssueBar,startInReview=false,allowCompare=false,onReplaced}: {
   client: FundsCaseClientV1; scopeSignal: AbortSignal; sourceId: string; memberPath: string; reserveIssueBar?: boolean;
   startInReview?: boolean; allowCompare?: boolean;
+  /** A row was given a direction: the finished import that replaced this source. Without it no row takes one here. */
+  onReplaced?: (job: ImportJob) => void;
 }) {
   const [query,setQuery] = useState<{view:ImportReviewPage['view'];page:number;issueIndex?:number}>(
     () => ({view:startInReview?'review':'all',page:1,issueIndex:1}));
@@ -110,6 +113,8 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
   const [comparison,setComparison] = useState<Comparison>();
   const [signedAmounts,setSignedAmounts] = useState<{client:FundsCaseClientV1; scopeSignal:AbortSignal; sourceId:string;
     memberPath:string; review?:ImportSignedAmountReview; error?:string}>();
+  const [settling,setSettling] = useState(false),[refusal,setRefusal] = useState('');
+  const settlement = useRef<AbortController | undefined>(undefined);
   const comparisonRequest = useRef<AbortController | undefined>(undefined);
   const compareEnabled = !!(allowCompare && client.compareImportRows && !scopeSignal.aborted);
   const pair = compareEnabled && comparison?.client === client && comparison.sourceId === sourceId
@@ -133,6 +138,18 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
   const issuePlaceholder = !counts && !error && reserveIssueBar;
   const hide = () => {clearTimeout(timer.current);pinned.current=false;setPopover(undefined);};
   useEffect(()=>()=>clearTimeout(timer.current),[]);
+  useEffect(()=>()=>settlement.current?.abort(),[client,scopeSignal]);
+  const settle = (row: ImportReviewRecord, direction: RowWay, accounts?: number) => answered(signal => accounts
+    ? settleAccountsAlike(client, sourceId, row, direction, accounts, signal) : settleRowDirection(client, sourceId, row, direction, signal));
+  const settleAccount = (row: ImportReviewRecord, value: TableAccount) => answered(signal => settleTableAccount(client, sourceId, row, value, signal));
+  const settleStatus = (row: ImportReviewRecord, value: RowStatus) => answered(signal => settleRowStatus(client, sourceId, row, value, signal));
+  async function answered(write: (signal: AbortSignal) => ReturnType<typeof settleRowDirection>) {
+    const controller = settlement.current = new AbortController(), unlink = linkAbortSignal(scopeSignal, controller);
+    setSettling(true); setRefusal('');
+    try { onReplaced!(await write(controller.signal)); }
+    catch (reason) { if (!controller.signal.aborted) { setRefusal((reason as Error).message); setReload(value => value + 1); } }
+    finally { unlink(); if (!controller.signal.aborted) setSettling(false); }
+  }
   useEffect(() => () => { comparisonRequest.current?.abort(); comparisonRequest.current = undefined; },
     [client,scopeSignal,sourceId,memberPath,compareEnabled]);
   useEffect(() => {
@@ -224,7 +241,13 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
   const knownColumns=discovered.current.cells;
   for(const row of data?.items||[])for(const cell of row.original||[])if(!knownColumns.some(existing=>existing.column===cell.column&&existing.header===cell.header))knownColumns.push({...cell,value:''});
   const sourceOnly=counts?.accepted===0&&knownColumns.length>0;
-  const base=sourceOnly?[baseColumns[0]]:baseColumns;
+  const asksWay=!!onReplaced&&!!client.answerRowDirections&&!!data?.items.some(row=>row.row_direction);
+  const asksAccount=!!onReplaced&&!!client.answerImport&&!!data?.items.some(row=>row.table_account);
+  const base=sourceOnly?baseColumns.filter(column=>column.index===0||asksWay&&column.field==='direction'||asksAccount&&column.field==='self_account'):[...baseColumns];
+  // The number the question is about stands beside the direction, not at the far end of the table.
+  if(asksAccount&&!sourceOnly)base.splice(base.findIndex(column=>column.field==='direction')+1,0,...base.splice(base.findIndex(column=>column.field==='self_account'),1));
+  if(!!onReplaced&&!!client.answerImport&&!!data?.items.some(row=>row.row_status))base.splice(1,0,{field:'row_status',heading:'是否计入',width:150,index:-3});
+  const moneyColumns=base.flatMap((column,index)=>moneyFields.includes(column.field)?[index]:[]);
   const extras=sourceOnly?knownColumns:knownColumns.filter(cell=>!cell.fields.some(field=>covered.has(field)));
   const columns=[...base,...extras.map(cell=>({field:`original:${cell.column}:${cell.header}`,heading:sourceOnly?cell.header:`原始·${cell.header}`,width:180,index:-2}))];
   const setView=(view:ImportReviewPage['view'])=>{hide();setQuery({view,page:1,...(view!=='accepted'?{issueIndex:1}:{})});};
@@ -241,6 +264,9 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
     else timer.current=setTimeout(()=>setPopover({anchor,value:issueText(row)}),240);
   };
   const leave=()=>{clearTimeout(timer.current);if(!pinned.current)timer.current=setTimeout(hide,160);};
+  // What opens the reason of a row, whether it waits or was left out.
+  const explain=(row:ImportReviewRecord)=>({onPointerEnter:(event:React.PointerEvent<HTMLButtonElement>)=>show(event.currentTarget,row),onFocus:(event:React.FocusEvent<HTMLButtonElement>)=>show(event.currentTarget,row),onPointerLeave:leave,
+    onBlur:(event:React.FocusEvent<HTMLButtonElement>)=>{delete event.currentTarget.dataset.ftValueDismissed;if(!(event.relatedTarget as HTMLElement|null)?.closest('.ft-value-popover'))hide();},onClick:(event:React.MouseEvent<HTMLButtonElement>)=>show(event.currentTarget,row,true)});
   const dismissRowHint=(target:EventTarget)=>{if((target as HTMLElement).closest('td:not(.ft-review-row-number)'))hide();};
   return <section ref={section} className="ft-preview-section ft-review-section" aria-label="来源数据阅览" onPointerOver={event=>dismissRowHint(event.target)} onFocus={event=>dismissRowHint(event.target)}>
     <div className="ft-section-heading ft-review-heading"><h4>数据预览</h4><div className="ft-review-filters" role="group" aria-label="来源记录筛选">{(['all','review','accepted'] as const).map(view=><button type="button" key={view} aria-pressed={query.view===view} onClick={()=>setView(view)}>{({all:'全部',review:'待核对',accepted:'已接纳'})[view]} <span>{counts?.[view]??'—'}</span></button>)}</div></div>
@@ -336,18 +362,25 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
               return <td key="row" className="ft-review-row-number" data-fit-cell="true">{compareEnabled && <input type="checkbox"
                 aria-label={`选择原始第 ${row.source_row} 行核对双侧`} checked={picked}
                 disabled={!row.original?.length || row.disposition === 'removed' || (!picked && pickedRows.length === 2)}
-                onChange={() => pick(row)} />}{bad&&<button type="button" className="ft-row-issue" aria-label={`${originalPlace(row)}：${reasons(row).map(feedbackReason).join('；')}`} onPointerEnter={event=>show(event.currentTarget,row)} onFocus={event=>show(event.currentTarget,row)} onPointerLeave={leave} onBlur={event=>{delete event.currentTarget.dataset.ftValueDismissed;if(!(event.relatedTarget as HTMLElement|null)?.closest('.ft-value-popover'))hide();}} onClick={event=>show(event.currentTarget,row,true)}><ImportIcon name="import-circle-alert"/></button>}<ImportCellValue>{row.source_row}</ImportCellValue>{row.disposition==='duplicate'&&<span className="ft-row-disposition">重复</span>}{!bad&&!['imported','duplicate'].includes(row.disposition)&&<span className="ft-row-disposition">{row.disposition==='removed'?'已移除':'未计入'}</span>}</td>;
+                onChange={() => pick(row)} />}{bad&&<button type="button" className="ft-row-issue" aria-label={`${originalPlace(row)}：${reasons(row).map(feedbackReason).join('；')}`} {...explain(row)}><ImportIcon name="import-circle-alert"/></button>}<ImportCellValue>{row.source_row}</ImportCellValue>{row.disposition==='duplicate'&&<span className="ft-row-disposition">重复</span>}{!bad&&!['imported','duplicate'].includes(row.disposition)&&(row.disposition==='removed'?<span className="ft-row-disposition">已移除</span>:<button type="button" className="ft-row-disposition" aria-label={`${originalPlace(row)}未计入：${reasons(row).map(feedbackReason).join('；')}`} {...explain(row)}>未计入</button>)}</td>;
             }
-            if(!values&&!row.original)return index===1?<td key="unavailable" colSpan={columns.length-1}>原始单元格不可用</td>:null;
+            if(column.index===-3)return <td key="row_status" className="ft-row-status">{row.row_status?<RowStatusSelect choice={row.row_status} place={originalPlace(row)} disabled={settling} onChange={value=>void settleStatus(row,value)}/>:'—'}</td>;
+            if(!values&&!row.original)return index===(columns[1]?.index===-3?2:1)?<td key="unavailable" colSpan={columns.length-index}>原始单元格不可用</td>:null;
             const original=column.index===-2?row.original?.find(cell=>cell.column===extras[index-base.length].column&&cell.header===extras[index-base.length].header):undefined;
             const value=column.index===-2?(original?cellText(original):'—'):column.index>=0&&values?values[column.index]:rawValue(row,column.field,column.heading);
+            const way=asksWay&&column.field==='direction'?row.row_direction:undefined;
+            if(way)return <td key={column.field}><RowDirectionSelect value={way.direction} settled={!way.answered} basis={row.details.sign_convention} place={originalPlace(row)} disabled={settling} accounts={(client.answerImport&&way.accounts)||undefined} onChange={(direction,accounts)=>void settle(row,direction,accounts)}/></td>;
+            const account=asksAccount&&column.field==='self_account'?row.table_account:undefined;
+            if(account)return <td key={column.field} className="ft-table-account">{value&&value!=='—'&&<span>{value}</span>}<TableAccountSelect value={account.value ?? null} place={originalPlace(row)} disabled={settling} onChange={value=>void settleAccount(row,value)}/></td>;
             const problem=bad&&(original?original.fields.some(field=>problems.has(field)):problems.has(column.field));
-            return <td key={column.field} data-problem={problem||undefined} data-fit-text={!values||column.index<0||undefined} className={!sourceOnly&&moneyColumns.includes(index)?'ft-money':undefined}><ImportCellValue fullValue={problem?cellIssueText(row,column.field,original):undefined}>{value}</ImportCellValue></td>;
+            return <td key={column.field} data-problem={problem||undefined} data-fit-text={!values||column.index<0||undefined} className={!sourceOnly&&moneyFields.includes(column.field)?'ft-money':undefined}><ImportCellValue fullValue={problem?cellIssueText(row,column.field,original):undefined}>{value}</ImportCellValue></td>;
           })}
         </tr>;
       })}
       {data&&!data.items.length&&<tr><td colSpan={columns.length} className="ft-review-message">{query.view==='review'?'没有待核对记录':query.view==='accepted'?'没有已接纳记录':'没有可查询的来源记录'}</td></tr>}
     </tbody></ImportTable>
+    {settling&&<p className="ft-review-settling" role="status"><span className="loading-mark" aria-hidden="true"/>正在重新核对本文件…</p>}
+    {refusal&&<p className="ft-review-source-error" role="alert">{refusal}</p>}
     {data?.original_error&&<p className="ft-review-source-error" role="status">{data.original_error}</p>}
     {data&&data.total>data.page_size&&<div className="source-pagination ft-review-pagination"><button className="ft-text-button" disabled={data.page<=1} onClick={()=>setQuery({view:query.view,page:data.page-1})}>上一页</button><span>{data.page} / {Math.ceil(data.total/data.page_size)}</span><button className="ft-text-button" disabled={data.page*data.page_size>=data.total} onClick={()=>setQuery({view:query.view,page:data.page+1})}>下一页</button></div>}
     {popover&&<ImportFullValue anchor={popover.anchor} value={popover.value} onClose={hide} onPointerEnter={()=>clearTimeout(timer.current)} onPointerLeave={leave}/>}

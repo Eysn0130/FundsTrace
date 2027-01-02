@@ -1,6 +1,7 @@
 """The foreground agent's loopback model channel (app.services.agent_model). Synthetic stub models only."""
 from contextlib import ExitStack, nullcontext
 from http.client import HTTPConnection, HTTPException, IncompleteRead, parse_headers
+from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import socket
@@ -8,10 +9,13 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
-from app.services import agent_model, model_runtime as mr
+from app import analysis_snapshot
+from app.services import agent_model, canvas_query, inference_slot, model_runtime as mr
+from app.services.loopback_http import LoopbackHTTPServer
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_model_runtime import Lab  # noqa: E402
@@ -165,6 +169,163 @@ def _wait_for(predicate, seconds=5):
     while not predicate() and time.monotonic() < deadline:
         time.sleep(0.05)
     return predicate()
+
+
+@pytest.fixture
+def foreground_slot(database, make_case):
+    """Hold the first chat open while another request waits for its sequence."""
+    entered, resume = threading.Event(), threading.Event()
+    queries, slot = canvas_query.CanvasQueries(), inference_slot.Slot()
+    seen, cuts = [], []
+
+    class Model(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            if len(seen) == 1:
+                entered.set()
+                resume.wait(10)
+            self.send_response(200)
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"done")
+
+    def register():
+        case = make_case(str(uuid4()))
+        created = database.q("select created_at from cases where id=?", [case])[0]["created_at"]
+        return queries.dispatch(dict(method="tools/list", grant=str(uuid4()), deadline=int(time.time() * 1000) + 10000,
+                                     caseKey=f"{case}-{created}", canvasId="0", sessionId=str(uuid4()),
+                                     generation=1, revision=analysis_snapshot.revision(case)))["grant"]
+
+    with ExitStack() as stack:
+        model = stack.enter_context(LoopbackHTTPServer(("127.0.0.1", 0), Model))
+        worker = threading.Thread(target=model.serve_forever, args=(.01,), daemon=True)
+        worker.start()
+        stack.callback(worker.join, 2)
+        stack.callback(model.shutdown)
+        runtime = SimpleNamespace(front=lambda wait, kind: nullcontext(model.server_port),
+                                  inference_slot=lambda port: slot,
+                                  on_front_yield=lambda callback, kind: cuts.append(callback))
+        gateway = agent_model.AgentModel(runtime, state=SimpleNamespace(canvas_queries=queries))
+        stack.callback(gateway.close)
+        stack.callback(resume.set)
+
+        def post(grant=None, *, opt_in=False):
+            headers = {"Authorization": f"Bearer {gateway.key}"}
+            if grant:
+                headers["X-FundsTrace-Inference"] = queries.dispatch(dict(method="inference", grant=grant))["ticket"]
+            if opt_in:
+                headers["X-FundsTrace-Cancel-On-Disconnect"] = "1"
+            client = HTTPConnection("127.0.0.1", gateway.port, timeout=5)
+            stack.callback(client.close)
+            client.request("POST", "/v1/chat/completions", body=json.dumps(chat()), headers=headers)
+            return client
+
+        yield SimpleNamespace(register=register, post=post, queries=queries, slot=slot, gateway=gateway,
+                              entered=entered, resume=resume, seen=seen, preempt=cuts[0])
+
+
+@pytest.mark.parametrize("stop", ["revoke", "handoff", "expire", "disconnect", "opt_in", "live", "half_close", "revision"])
+def test_foreground_slot_waiter(foreground_slot, monkeypatch, stop):
+    f = foreground_slot
+    owner = f.register()
+    first = f.post(owner)
+    assert f.entered.wait(5)
+    other = None if stop in ("opt_in", "half_close") else f.register()
+    task = f.queries.tasks.get(other)
+    waits, events, lock = [], [], f.slot._lock
+
+    class Handoff:
+        def acquire(self, *, timeout):
+            waits.append(timeout)
+            acquired = lock.acquire(timeout=timeout)
+            if acquired and stop == "handoff":
+                f.queries.dispatch(dict(method="revoke", grant=other))
+            return acquired
+
+        release = lock.release
+
+    with monkeypatch.context() as patch:
+        patch.setattr(f.slot, "_lock", Handoff())
+        attach = f.gateway._attach
+
+        def connected(flight, sock):
+            events.append("connected")
+            return attach(flight, sock)
+
+        patch.setattr(f.gateway, "_attach", connected)
+        if task:
+            verify = task.verify
+
+            def checked():
+                events.append("verified")
+                return verify()
+
+            patch.setattr(task, "verify", checked)
+        waiter = f.post(other, opt_in=stop == "opt_in")
+        assert _wait_for(lambda: bool(waits))
+        if task:
+            assert task.ticket is None and events == ["verified"]  # issuing the ticket
+            events.clear()
+        if stop == "revoke":
+            f.queries.dispatch(dict(method="revoke", grant=other))
+        elif stop == "expire":
+            task.expiry = 0
+        elif stop in ("disconnect", "opt_in"):
+            waiter.close()
+        elif stop == "half_close":
+            waiter.sock.shutdown(socket.SHUT_WR)
+        elif stop == "revision":
+            analysis_snapshot.invalidate(task.case_id)
+        elif stop == "live":
+            assert _wait_for(lambda: len(waits) >= 3)
+        # The owner is still blocked. Releasing it must not be necessary for cancellation.
+        if stop in ("revoke", "expire", "disconnect", "opt_in"):
+            assert _wait_for(lambda: len(f.gateway._flights) == 1, 2)
+        assert not events and all(0 < wait <= .1 for wait in waits)
+        f.resume.set()
+        assert first.getresponse().read() == b"done"
+        if stop in ("revoke", "handoff", "expire", "revision"):
+            rejected = waiter.getresponse()
+            assert rejected.status == 403 and json.loads(rejected.read())["error"]["type"] == "forbidden"
+        elif stop in ("live", "half_close"):
+            assert waiter.getresponse().read() == b"done"
+        assert _wait_for(lambda: not f.gateway._flights)
+
+    # Only an admitted turn consumes the prefix. A changed revision fails on the connected socket.
+    if stop in ("live", "revision"):
+        assert events == ["connected", "verified"]
+    else:
+        assert events == (["connected"] if stop == "half_close" else [])
+    assert f.seen == [chat()] * (2 if stop in ("live", "half_close") else 1)
+    assert not f.queries.published and not f.queries.read
+    assert f.post(owner).getresponse().read() == b"done"
+    reused = stop in ("revoke", "handoff", "expire", "disconnect", "opt_in")
+    assert f.seen[-1] == ({**chat(), "cache_prompt": True} if reused else chat())
+
+
+@pytest.mark.parametrize("stop,status", [("preempt", 429), ("timeout", 504), ("opt_in_half_close", 503)])
+def test_foreground_wait_ends_while_another_owner_keeps_the_slot(foreground_slot, monkeypatch, stop, status):
+    f, scope = foreground_slot, inference_slot.Scope()
+    with f.slot.turn(scope, 0) as owner:
+        if stop == "timeout":
+            monkeypatch.setattr(agent_model, "UPSTREAM_TIMEOUT", .25)
+        waiter = f.post(opt_in=stop == "opt_in_half_close")
+        if stop == "preempt":
+            assert _wait_for(lambda: bool(f.gateway._flights))
+            f.preempt()
+        elif stop == "opt_in_half_close":
+            waiter.sock.shutdown(socket.SHUT_WR)
+        reply = waiter.getresponse()
+        assert reply.status == status
+        assert reply.getheader("Retry-After") == (None if stop == "timeout" else "2")
+        reply.read()
+        assert _wait_for(lambda: not f.gateway._flights) and not f.seen
+        owner.complete = True
+    with f.slot.turn(scope, 0) as following:
+        assert following.reuse
 
 
 def _review_in_flight(provider, errors):

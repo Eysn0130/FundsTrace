@@ -504,7 +504,7 @@ def adopt(case_id, body, scope_sha256, choice, refs, *, on_accept=None):
     case_id = int(case_id)
     # Called outside a transaction by the foreground trial path; the review queue
     # adopts inside its own transaction, which borrows for it (queue._run).
-    with db.case_headroom("pair_decision", case_id), tracing.following(case_id), db.transaction():
+    with db.case_headroom("pair_decision", case_id), tracing.following(case_id), db.case_transaction(case_id):
         group, review = _offered_group(case_id, body, scope_sha256)
         decision = _selected_decision(group, review.anchor_id, choice, refs)
         if decision is None:

@@ -387,8 +387,8 @@ def read_workbook(raw, *, pdf=False):
 
     A file named as BIFF whose bytes are an HTML table, Excel 2003 XML or an
     OOXML package is read by that format's reader instead. ``pdf`` also reads
-    a PDF's tables; an archive member never sets it, as registered archives
-    keep such a member unread.
+    a PDF's tables, for a caller that holds them to the page (pdf_ledger) or
+    looks up rows that were.
     """
     import olefile
     import xlrd

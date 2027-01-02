@@ -62,6 +62,9 @@ def test_report_full_member_precision_rank_timeline_and_drilldown(client,make_ca
     assert len(result['top_in'])==5
     assert sum(bucket['in_count'] for bucket in result['timeline'])==30
     assert result['periods']==[{'first_time':'2026-11-13 09:00:00','last_time':'2026-11-13 09:59:00','time_basis':'unqualified'}]
+    for way in ('in_certainty','out_certainty'):
+        # The answer writes an empty count beside a sum that is of one currency anyway.
+        assert [total.pop('count') for total in result['summary'][way]['confirmed']['amount_totals']]==[None]
     assert direct['summary']==result['summary']
     first=result['top_in'][0]
     drill=client.get(base+'/report/records',params={'member_path':'table.csv','expected_revision':result['analysis_revision'],'counterparty':first['account'],'direction':'in','currency':'CNY','page_size':2})
@@ -228,8 +231,8 @@ def test_report_cards_are_aliases_not_money_rows_and_withdrawn_source_does_not_r
 
 
 def test_report_long_period_buckets_cover_entire_range_and_mixed_time_domains(client,make_case):
-    rows=[row('SYN-FIRST','收入','1.01',stamp='2000-01-01 00:00:00'),
-          row('SYN-LAST','收入','2.02',stamp='2026-11-13 12:00:00'),
+    rows=[row('SYN-FIRST1','收入','1.01',stamp='2000-01-01 00:00:00'),
+          row('SYN-LAST1','收入','2.02',stamp='2026-11-13 12:00:00'),
           row('SYN-UTC','收入','3.03',stamp='2026-11-13T12:00:00+08:00')]
     base,_=complete(client,make_case('Synthetic time domain report'),payload(rows))
     result=client.get(base+'/report',params={'member_path':'table.csv'})
@@ -248,12 +251,14 @@ def test_report_duplicate_names_and_cards_belong_to_selected_source_not_original
     cid=make_case('Synthetic scoped labels')
     values=[row('SYN-A','支出','12.34')]
     _,first_preview=complete(client,cid,payload(values),'synthetic-first.csv')
+    values=[row('SYN-A2','支出','12.34',stamp='2026-11-13 09:00:30')]
     values[0][5]='合成第二来源户名'
     second,second_preview=complete(client,cid,payload(values),'synthetic-second.csv')
     # Seed a historical/package provenance shape: a later source support
     # references an existing financial observation with a different label.
-    # Today's CSV hash includes names, so this tests the reader contract rather
-    # than asking the parser to change its deduplication semantics.
+    # Today's import folds a second print of one payment and books it under the
+    # registered names, so the second source prints another second and is linked
+    # here by hand: this tests the reader contract, not the deduplication.
     original=database.q_raw('select flow_id from flow_sources where source_id=?',[first_preview['import_id']])[0]['flow_id']
     database.x("update flow_sources set flow_id=?,disposition='duplicate' where source_id=?",[original,second_preview['import_id']])
     database.x("update import_records set disposition='duplicate' where source_id=?",[second_preview['import_id']])
@@ -341,7 +346,7 @@ def test_report_overview_counts_full_scope_names_numbers_and_offpage_selection(c
         '交易方户名':'合成同一登记户名' if i<34 else '', '交易流水号':f'SYN-{i}',
         '交易时间':f'2026-11-13 09:{i:02}:00','交易金额':'1.01','交易余额':'100.00',
         '交易对手账卡号':'SYN-PEER'} for i in range(35)]
-    values.append({**values[0],'交易卡号':'SYN-CARD-EXTRA','交易流水号':'SYN-EXTRA',
+    values.append({**values[0],'交易卡号':'SYN-CARD-EXTRA','交易流水号':'SYN-EXTRA1',
                    '交易时间':'2026-11-13 10:00:00','交易金额':'2.02'})
     base,_=complete(client,make_case('Synthetic full report overview'),encoded(values))
     response=client.get(base+'/report',params={'member_path':'table.csv'})
@@ -517,7 +522,7 @@ def test_trend_calendar_scope_search_and_month_records_share_exact_source(client
     rows=[row('T-DEC','收入','100000.01',stamp='2025-12-31 23:59:00',own='SYN-A1',name='合成甲公司'),
           row('T-JAN','支出','20000.02',stamp='2026-01-01 00:00:00',own='SYN-A1',name='合成甲公司'),
           row('T-FEB-IN','收入','30000.03',stamp='2026-02-01 00:00:00',own='SYN-A2',name='合成甲公司'),
-          row('T-FEB-OUT','支出','4000.04',stamp='2026-02-28 23:59:59',own='SYN-A2',name='合成甲公司'),
+          row('T-FEB-02','支出','4000.04',stamp='2026-02-28 23:59:59',own='SYN-A2',name='合成甲公司'),
           row('T-MAR','收入','50000.05',stamp='2026-03-01 00:00:00',own='SYN-B1',name='合成乙公司'),
           row('T-NOV-OUT','支出','6000.06',stamp='2026-11-13 00:00:00',own='SYN-B1',name='合成乙公司'),
           row('T-NOV-IN','收入','700.07',stamp='2026-11-14 00:00:00',own='SYN-C1',name=''),
@@ -550,7 +555,7 @@ def test_trend_calendar_scope_search_and_month_records_share_exact_source(client
     records=client.get(base+'/report/records',params={**selected,'timeline_search':'合成甲','time_start':'2026-02-01 00:00:00','time_end':'2026-03-01 00:00:00','time_basis':'unqualified','direction':'out','currency':'CNY'})
     assert records.status_code==200,records.text
     assert records.json()['total']==1 and records.json()['items'][0]['preview']['amount']=='4000.04'
-    assert records.json()['items'][0]['preview']['trade_no']=='T-FEB-OUT'
+    assert records.json()['items'][0]['preview']['trade_no']=='T-FEB-02'
     empty=client.get(base+'/report',params={'member_path':'table.csv','timeline_scope':'selected'}).json()
     assert empty['timeline_scope']['account_count']==0 and empty['timeline']==[] and empty['timeline_scope']['summary']['in_count']==0
     excluded=client.get(base+'/report',params={**selected,'timeline_scope':'except'}).json()

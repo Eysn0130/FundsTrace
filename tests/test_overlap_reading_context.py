@@ -98,22 +98,39 @@ def test_an_overlapping_export_adds_only_its_new_row(client, make_case, numbered
 @pytest.mark.parametrize("order", ["described first", "plain first"])
 def test_a_source_imported_before_the_reading_is_reread_by_the_former_reading(client, database, make_case, monkeypatch, order):
     """A registered source that records no structure reading is re-read as it was imported."""
-    from contextlib import contextmanager
-    from app import table_structure_reading
-    current = table_structure_reading.reading
+    import json
+    from app import table_amount_sign, table_structure_reading as structure
+    from app.services import import_posting_overlap, imports
 
-    @contextmanager
-    def former(enabled, source_name="", fixed=None):
-        with current(False, source_name):
-            yield
+    # Select the former parse before it derives fixed headings, day handling,
+    # reversal spelling and the readings recorded on the plan.
+    standalone = imports._standalone_table
+
+    def former(source, *, _structure_reading, _amount_sign, **options):
+        return standalone(source, _structure_reading=False, _amount_sign=False, **options)
 
     described, plain = ("a.csv", export(ROWS[:3], extra="交易说明")), ("b.csv", export(ROWS[:3]))
     earlier, later = (described, plain) if order == "described first" else (plain, described)
     case = make_case(order)
     with monkeypatch.context() as patch:
-        patch.setattr(table_structure_reading, "reading", former)
+        patch.setattr(imports, "_standalone_table", former)
         single(client, case, *earlier)
-    # Imported by the former reading, the source records no reading, as before the reading existed.
+    # Check the actual import before simulating a source predating the readings registry.
+    [source] = database.q_raw("select readings_json from import_sources where case_id=?", [case])
+    readings = json.loads(source["readings_json"] or "{}")
+    assert {structure.RECEIPT_KEY, structure.DECODING_KEY, table_amount_sign.RECEIPT_KEY}.isdisjoint(readings)
     database.x("update import_sources set readings_json=null where case_id=?", [case])
+
+    # Observe the actual headers inside the overlap check, without changing either reading.
+    original_header = import_posting_overlap._region_header
+    seen = set()
+
+    def observed_header(document, rows, first):
+        seen.add((structure.source_name(), structure.active(), structure.fixed_headings(),
+                  structure.day_before_clock(), structure.reversal_words()))
+        return original_header(document, rows, first)
+
+    monkeypatch.setattr(import_posting_overlap, "_region_header", observed_header)
     single(client, case, *later)
     assert money(client, case) == (3, [{"currency": "CNY", "amount": "60.06"}]), order
+    assert seen == {(earlier[0], False, False, False, False), (later[0], True, True, True, True)}

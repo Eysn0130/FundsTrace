@@ -341,7 +341,7 @@ def test_without_balances_the_same_package_goes_on_by_time(client, make_case):
     assert export_limits.open_ends(case) == []
 
 
-@pytest.mark.parametrize("n, start, meets", [(7, 18, True), (5, 20, True), (5, 22, False), (10, 10, False)])
+@pytest.mark.parametrize("n, start, meets", [(5, 20, True), (5, 22, False), (10, 10, False)])
 def test_another_original_without_balances_goes_on_within_the_usual_step(client, make_case, n, start, meets):
     """Rows of the last time again, or ones that begin after a gap the list does not usually have, do not."""
     case = make_case("合成一份无余额")
@@ -349,6 +349,15 @@ def test_another_original_without_balances_goes_on_within_the_usual_step(client,
     _book(client, case, *_no_balance(_ledger(n, start=start)), name="后一段.csv")
     [found] = [found for found in export_limits.open_ends(case) if found["source_id"] == first]
     assert found["meets"] is meets
+
+
+def test_another_original_without_balances_that_lists_the_last_rows_and_goes_on_closes_the_end(client, make_case):
+    """A balance only one of the two writes contradicts nothing: the last two rows are listed again, counted once."""
+    case = make_case("合成一份无余额续表")
+    _book(client, case, *_ledger(20))
+    again = _book(client, case, *_no_balance(_ledger(7, start=18)), name="后一段.csv")
+    assert (again["ok"], again["rows_dup"]) == (5, 2)
+    assert export_limits.open_ends(case) == []
 
 
 def test_sources_are_numbered_in_batches_alike(client, make_case, monkeypatch):

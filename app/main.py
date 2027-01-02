@@ -5,10 +5,10 @@
 """
 import base64
 import datetime
-from . import transaction_time
+from . import flow_remarks, transaction_time
 from collections import defaultdict
 from contextlib import asynccontextmanager, contextmanager
-from functools import partial
+from functools import partial, wraps
 from html import escape
 import shutil
 import tempfile
@@ -19,6 +19,7 @@ import mimetypes
 import os
 import re
 import sys
+import time
 import urllib.parse
 import unicodedata
 import uuid
@@ -35,13 +36,13 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
 from . import analysis_snapshot, db, diagnostics, foreground, importer, sample_data, table_import
-from . import canvas_investigation, counterparty, evidence_resolution
-from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, require_case, photo_name
+from . import canvas_investigation, case_derivation, counterparty, evidence_resolution, pages_beside, time_precision
+from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, MAX_DRAFT_CHARACTERS, delete_package_case, export_package, import_package, photo_files, photo_name, require_case
 from . import license as lic
 from .services import imports as import_service
 from .services import accounts as account_service
 from .services import account_suggestions as account_suggestion_service
-from .services import trace_review
+from .services import canvas_membership, trace_review
 from .services import decisions
 from .services.knowledge import routes as knowledge_routes
 from .services.cases import ServiceError, entity_condition
@@ -57,6 +58,7 @@ _CASES_WITHOUT_REVISION = """select c.id from cases c where not exists
 
 @asynccontextmanager
 async def application_lifespan(application):
+    foreground.take_quick_turns()
     from .services import tracing
     ending = tracing.begin()  # before the interrupted imports below, which may ask for a refresh
     try:
@@ -115,10 +117,14 @@ async def application_lifespan(application):
     yield
     # Before the database closes: a refresh of the tracing ends with the steps it is deciding, and its case keeps
     # waiting for the next start. The waits below come to 11 seconds; the host gives the whole exit 12.
+    case_derivation.stop()  # it begins to end here, and is waited for below
     tracing.stop(3)
     case_database.release()
-    # The case being read for its ledger identities ends at its next step and stays unread.
-    account_identity.stop(8)
+    # The case being derived after an update ends unwritten; the one being read for its ledger identities ends at its
+    # next step and stays unread.
+    closing = time.monotonic() + 8
+    case_derivation.stop(8)
+    account_identity.stop(max(0.0, closing - time.monotonic()))
 
 
 app = FastAPI(title="FundsTrace", version="1.0.0", lifespan=application_lifespan)
@@ -233,11 +239,20 @@ def index():
 
 @app.get("/api/stats")
 def stats(case_id: int = 1):
+    return case_totals(case_id)
+
+
+@pages_beside.served("case_totals")
+def case_totals(case_id):
     # Select the case and read its totals in the same view, including a missing
     # case's legacy empty response. A newly created case may still need a write.
     try:
         with db.read_snapshot():
             if not db.q_raw(_CASES_WITHOUT_REVISION + " and c.id=?", [case_id]):
+                from . import case_book
+                if foreground.work is not None and foreground.work.whole:
+                    pages_beside.refuse(case_id)
+                case_book.lay_out(case_id)
                 return _stats(case_id)
         # Release reader admission before taking the writer lock to initialize.
         with db.transaction():
@@ -250,7 +265,7 @@ def stats(case_id: int = 1):
 
 
 def _stats(case_id):
-    from . import analysis_snapshot, event_resolution, funds_projection
+    from . import analysis_snapshot, confirmed_totals, event_resolution, funds_projection
     from .services import book_scope
     if books := book_scope.active:
         books.require_projection(case_id)
@@ -271,6 +286,8 @@ def _stats(case_id):
         result.update(statistics_policy=evidence_resolution.POLICY, resolution_revision=result["resolution"]["revision"])
     result["funds"] = funds
     result["amount_totals"] = fields["amount_totals"]
+    if (state := confirmed_totals.state(case_id)) != "settled":
+        result["certainty"] = confirmed_totals.split(state, fields, {})  # copies of one book may count twice
     result["statistics_policy"] = funds_projection.SELECTION_POLICY
     from . import source_ledger
     result["source_ledger"] = source_ledger.summary(case_id)
@@ -284,10 +301,10 @@ def list_cases():
     from .services import book_scope
 
     if books := book_scope.active:
-        with db.read_snapshot():
+        with db.brief_snapshot():
             return db.q("select id, name, created_at, ?::bigint as scoped_canvas_id from cases where id=?",
                         [books.canvas_id, books.case_id])
-    with db.read_snapshot():
+    with db.brief_snapshot():
         return db.q("select id, name, created_at from cases order by id")
 
 
@@ -296,6 +313,27 @@ def _case_transaction(case_id):
     with db.transaction() as connection:
         require_case(case_id)
         yield connection
+
+
+def _with_more_memory(write):
+    """Decorates a write that decides traced steps in one transaction: short of memory, it is done again with the memory
+    a writer can borrow, and then holding back every account whose numbers it would have to read, until the step is asked
+    for again or the case changes. It must be the transaction alone: whatever follows its commit is not done again."""
+    @wraps(write)
+    def writing(body):
+        try:
+            return write(body)
+        except duckdb.OutOfMemoryException:
+            pass
+        try:
+            with db.memory_headroom("trace_steps"):
+                return write(body)
+        except duckdb.OutOfMemoryException as error:
+            diagnostics.record("trace_steps_held_back", error=error, case_id=body.case_id)
+        from . import ledger_navigation
+        with ledger_navigation.numbers_unread():
+            return write(body)
+    return writing
 
 
 def _require_canvas(case_id, canvas_id):
@@ -333,6 +371,13 @@ def _undrawable(case_id, ids):
         where not {_DRAWABLE}""", [case_id, sorted({int(i) for i in ids})])}
 
 
+def _without_paired(case_id, ids):
+    """These records less those a reversal of another file offsets, and the note that counts the latter."""
+    from . import source_ledger
+    paired = source_ledger.paired_outside(case_id, ids)
+    return [flow_id for flow_id in ids if flow_id not in paired], {"offset": {"count": len(paired)}} if paired else {}
+
+
 def _undrawable_note(count):
     """How many asked-for records were not drawn, and why (L6)."""
     return {"undrawable": {"count": count, "reason": "no_displayable_account"}} if count else {}
@@ -345,7 +390,9 @@ def create_case(body: CaseIn):
         raise HTTPException(400, "案件名不能为空")
     try:
         with db.transaction():
-            return db.q("insert into cases(name) values (?) returning id,name,created_at", [name])[0]
+            created = db.q("insert into cases(name) values (?) returning id,name,created_at", [name])[0]
+            analysis_snapshot.revision(created["id"])  # as the start does: its first opening waits for no writer
+            return created
     except duckdb.ConstraintException as exc:
         raise HTTPException(400, "案件名已存在") from exc
 
@@ -390,9 +437,16 @@ def gen_sample(body: CaseIdIn):
 
 @app.get("/api/batches")
 def batches(case_id: int = 1):
+    from .import_coverage import unread_by_batch
     with db.read_snapshot():
-        return db.q("select id, case_id, filename, mode, rows_total, rows_imported, rows_skipped, rows_dup, imported_at "
+        unread = unread_by_batch(case_id)
+        rows = db.q("select id, case_id, filename, mode, rows_total, rows_imported, rows_skipped, rows_dup, imported_at "
                     "from batches where case_id = ? order by id desc", [case_id])
+        for row in rows:
+            row["files_unread"], row["sheets_unread"], kept = unread.get(row["id"], (0, 0, 0))
+            if kept:  # A whole file is no skipped row.
+                row["rows_skipped"] = max(0, int(row["rows_skipped"] or 0) - kept)
+        return rows
 
 
 @app.delete("/api/batches/{batch_id}")
@@ -502,7 +556,36 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
           tfrom: str = "", tto: str = "", ids: str = "", case_id: int = 1,
           tracked: int = 0, canvas_id: int | None = None,
           page: int = 1, size: int = Query(50, le=500), account_exact: bool = False,
-          counter_exact: bool = False, entity: str = "", granularity: str = "events"):
+          counter_exact: bool = False, entity: str = "", granularity: str = "events",
+          edge_order: bool = False):
+    return _flow_rows(account, name, counter, kw, min_amount, max_amount, tfrom, tto, ids, case_id, tracked,
+                      canvas_id, page, size, account_exact, counter_exact, entity, granularity, edge_order)
+
+
+class EdgePageIn(FlowSelectionIn):
+    analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+    membership_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@app.post("/api/flows/edge-page")
+def edge_page(body: EdgePageIn, response: Response):
+    """Read a long relationship inside its current tracked-canvas binding.
+
+    Selection is a body parameter. Membership, revision, row filtering and
+    workbook order are checked in the same committed read as the page.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    result = _flow_rows(case_id=body.case_id, canvas_id=body.canvas_id, tracked=1, size=body.size,
+                        page=body.page, edge_order=True, binding=body)
+    for row in result["rows"]:
+        row["id"] = str(row["id"])
+        row["observation_ids"] = [str(value) for value in row["observation_ids"]]
+    return result
+
+
+def _flow_rows(account="", name="", counter="", kw="", min_amount=None, max_amount=None, tfrom="", tto="",
+               ids="", case_id=1, tracked=0, canvas_id=None, page=1, size=50, account_exact=False,
+               counter_exact=False, entity="", granularity="events", edge_order=False, *, binding=None):
     try:
         lower = money_decimal(min_amount) if min_amount not in (None, "") else None
         upper = money_decimal(max_amount) if max_amount not in (None, "") else None
@@ -511,7 +594,11 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
     if lower is not None and upper is not None and lower > upper:
         raise HTTPException(422, "金额下限不能超过上限")
     conds, params = ["case_id = ?"], [case_id]
-    if ids:
+    if binding is not None:
+        selected = list(dict.fromkeys(int(i) for i in binding.flow_ids))
+        conds.append("id in (select unnest(?::bigint[]))")
+        params.append(selected)
+    elif ids:
         id_list = [str(int(x)) for x in ids.split(",") if x.strip().isdigit()]
         if id_list:
             conds.append(f"id in ({','.join(id_list)})")
@@ -529,8 +616,9 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         entities = entity_condition(("payer_account", "payee_account", "self_account"), "{} ilike ?", like(account), case_id)
         conds.append("(payer_account = ? or payee_account = ? or self_account = ? or raw_self_account = ?)" if account_exact else """(payer_account ilike ? or payee_account ilike ? or self_account ilike ? or raw_self_account ilike ? or payer_display_account ilike ? or payee_display_account ilike ?
             or id in (select c.flow_id from flow_source_card_aliases c where c.case_id=? and c.own_card ilike ?)
+            or id in (select o.flow_id from counterparty_other_numbers o where o.case_id=? and o.other ilike ?)
             or """ + entities[0] + ")")
-        params += [account.strip()] * 4 if account_exact else [like(account)] * 6 + [case_id, like(account)] + entities[1]
+        params += [account.strip()] * 4 if account_exact else [like(account)] * 6 + [case_id, like(account)] * 2 + entities[1]
         conds[-1] = "(" + conds[-1] + (" or source_counter_account = ? or source_counter_id = ?)" if account_exact else " or source_counter_account ilike ? or source_counter_id ilike ?)")
         params += [account.strip() if account_exact else like(account)] * 2
     entity_query = unicodedata.normalize("NFKC", entity).strip().lower()
@@ -544,10 +632,11 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             or contains(lower(coalesce(payer_name,'')), ?) or contains(lower(coalesce(payee_name,'')), ?)
             or contains(lower(coalesce(payer_display_account,'')), ?) or contains(lower(coalesce(payee_display_account,'')), ?)
             or id in (select c.flow_id from flow_source_card_aliases c where c.case_id=? and contains(lower(c.own_card), ?))
+            or id in (select o.flow_id from counterparty_other_numbers o where o.case_id=? and contains(lower(o.other), ?))
             or {entities[0]}
             or payer_account in {identities} or payee_account in {identities}
         )""")
-        params += [entity_query] * 6 + [case_id, entity_query] + entities[1] + [case_id, entity_query] * 2
+        params += [entity_query] * 6 + [case_id, entity_query] * 2 + entities[1] + [case_id, entity_query] * 2
     if name.strip():
         conds.append("(payer_name ilike ? or payee_name ilike ?)")
         params += [like(name)] * 2
@@ -559,14 +648,15 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             wanted = unicodedata.normalize("NFKC", counter).strip().lower()
             entities = entity_condition(("payer_account", "payee_account"), "contains(lower({}),?)", wanted, case_id)
             conds.append(f"""(payer_name ilike ? or payer_account ilike ? or payee_name ilike ? or payee_account ilike ?
+                or id in (select o.flow_id from counterparty_other_numbers o where o.case_id=? and contains(lower(o.other), ?))
                 or {entities[0]}
                 or payer_account in {identities} or payee_account in {identities})""")
-            params += [like(counter)] * 4 + entities[1] + [case_id, wanted] * 2
+            params += [like(counter)] * 4 + [case_id, wanted] + entities[1] + [case_id, wanted] * 2
         conds[-1] = "(" + conds[-1] + (" or source_counter_account = ? or source_counter_id = ?)" if counter_exact else " or source_counter_account ilike ? or source_counter_id ilike ?)")
         params += [counter.strip() if counter_exact else like(counter)] * 2
     if kw.strip():
-        conds.append("(summary ilike ? or trade_no ilike ?)")
-        params += [like(kw)] * 2
+        conds.append(f"(summary ilike ? or trade_no ilike ? or {flow_remarks.SEARCH})")
+        params += [like(kw)] * 2 + [case_id, like(kw)]
     if lower is not None:
         conds.append("amount >= ?")
         params.append(lower)
@@ -579,7 +669,7 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         raise HTTPException(422, "时间格式无效，或时间边界混用了来源壁钟与显式偏移") from None
     from . import analysis_snapshot
     from .services import book_scope
-    with analysis_snapshot.case_read_snapshot(case_id):
+    with analysis_snapshot.case_read_snapshot(case_id, book=True):
         if books := book_scope.active:
             books.require_projection(case_id, canvas_id)
             if canvas_id is None:
@@ -593,6 +683,15 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             _require_canvas(case_id, canvas_id)
             canvas = {"case_id": case_id, "canvas_id": canvas_id,
                       "membership_digest": trace_review.canvas_membership(case_id, canvas_id)}
+        if binding is not None:
+            if (canvas["membership_digest"] != binding.membership_digest or
+                    analysis_snapshot.revision(case_id) != binding.analysis_revision):
+                raise HTTPException(409, "图谱已变化，请重新打开")
+            [tracked_count] = db.q_raw("""select count(distinct flow_id) n from tracked_flows
+                where case_id=? and canvas_id=? and flow_id in (select unnest(?::bigint[]))""",
+                [case_id, canvas_id, selected])
+            if tracked_count["n"] != len(selected):
+                raise HTTPException(409, "当前图谱未包含所选流水")
         from . import funds_projection, scoped_flows, source_ledger
         if leaf:
             # A canvas's counterparty known by name only: the records its leaf stands for, under its own account alone.
@@ -612,6 +711,9 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         chosen, chosen_params, financial = source_ledger.visible_selection(case_id, where, params)
         listing = funds_projection.ledger_page(
             chosen, chosen_params, size, (page - 1) * size,
+            # Apply the drawer's workbook order before cutting a page, including ties across pages.
+            order=(f"(trade_time_utc is not null) desc,{transaction_time.sql_clock()} nulls last,id"
+                   if edge_order else None),
             payload=("select * from visible_flow_rows(?,?::bigint[])", [case_id]), observations=granularity == "observations", financial=financial)
         # Match db.q's legacy wire conversion after the bounded raw lookup.
         rows = listing.rows
@@ -623,8 +725,12 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         from . import analysis_snapshot, event_resolution
         revision = analysis_snapshot.revision(case_id)
         memberships = {item["flow_id"]: item for item in event_resolution.members(case_id, [row["id"] for row in rows])}
+        from . import confirmed_totals
+        certain = confirmed_totals.Reading(case_id)
         for row in rows:
             member = memberships.get(str(row["id"]), {})
+            if confirmed_totals.is_open(certain, row["id"]):
+                row["undecided"] = True
             # Internal fold keys never reach this DTO. Mirror fields appear only
             # on rows of a two-ledger pair whose both records are listed.
             for key in ("fact_rep_id", "fact_same_side_kept", "fact_mirror_peer_id", "fact_mirror_rule"):
@@ -632,7 +738,7 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             if row.get("mirror_role") is None:
                 row.pop("mirror_role", None)
                 row.pop("mirror_peer_id", None)
-            else:
+            elif row["mirror_peer_id"] is not None:
                 row["mirror_peer_id"] = str(row["mirror_peer_id"])
             # Same-side fields likewise only on a payment judged one with
             # two or more of its records listed.
@@ -646,8 +752,82 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
                        granularity="observation" if granularity == "observations" else "confirmed_event" if row["fact_status"] == "confirmed" else "unresolved_observation")
         events = event_resolution.summary(case_id)
         source_ledger.decorate(case_id, rows)
+        time_precision.show_midnights(case_id, rows)
+        flow_remarks.add(case_id, rows)
         return {**canvas, "total": listing.total, "page": page, "size": size, "rows": rows, "resolution": resolution,
                 "analysis_revision": revision, "case_event_summary": events, "funds": listing.funds, "time_filter_basis": time_filter_basis, "time_ordering": "within_basis"}
+
+
+def _original_access(flow_id, case_id, canvas_id, analysis_revision, membership_digest, tracked, *, answer=None):
+    def check():
+        require_case(case_id)
+        _require_canvas(case_id, canvas_id)
+        from . import scoped_flows
+        if not scoped_flows.visible_original(case_id, flow_id):
+            raise HTTPException(404, "流水不存在、已匹配冲正撤销或不属于当前案件")
+        if tracked and not db.q("select 1 from tracked_flows where case_id=? and canvas_id=? and flow_id=?",
+                                [case_id, canvas_id, flow_id]):
+            raise HTTPException(404, "画布上没有该流水")
+        revision = analysis_snapshot.revision(case_id)
+        membership = trace_review.canvas_membership(case_id, canvas_id)
+        # Retire an answer against the actual drawing, even when an old
+        # request still supplies its old digest. Forged digests retire nothing.
+        owner = answer(membership) if answer else None
+        if revision != analysis_revision or membership != membership_digest:
+            raise HTTPException(409, "画布依据已更新，请重新打开")
+        return owner
+
+    return check
+
+
+class AnswerCitation(BaseModel, extra="forbid"):
+    session_id: str = Field(min_length=1, max_length=256)
+    generation: int = Field(strict=True, gt=0, le=2**53 - 1)
+    reference: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class OriginalTableRequest(BaseModel):
+    case_id: int = Field(gt=0)
+    canvas_id: int = Field(ge=0)
+    analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+    membership_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    position: int = Field(1, ge=1)
+    tracked: bool
+    citation: AnswerCitation | None = None
+    center: int | None = Field(None, ge=0, le=1048575)
+    column: int | None = Field(None, ge=0, le=255)
+    key: str | None = Field(None, pattern=r"^[0-9a-f]{32}$")
+    query: str = Field("", max_length=256)
+    hit: int = Field(0, ge=-2147483647, le=2147483647)
+
+
+@app.post("/api/flows/{flow_id}/original/table")
+def flow_original_table(flow_id: int, body: OriginalTableRequest, response: Response):
+    """Only the requested sheet, in a bounded, read-only window. Keep searches out of URLs."""
+    from .services import original_table
+    response.headers["Cache-Control"] = "no-store"
+
+    def answer(membership):
+        return original_table.cited(getattr(app.state, "canvas_queries", None), body, flow_id, membership)
+
+    check = _original_access(flow_id, body.case_id, body.canvas_id, body.analysis_revision,
+                             body.membership_digest, body.tracked, answer=answer if body.citation else None)
+    return original_table.read(flow_id, body, check) | {
+        "case_id": body.case_id, "canvas_id": body.canvas_id, "flow_id": str(flow_id), "position": body.position,
+        "analysis_revision": body.analysis_revision, "membership_digest": body.membership_digest}
+
+
+@app.get("/api/flows/{flow_id}/original")
+def flow_original(flow_id: int, case_id: int, canvas_id: int, response: Response,
+                  analysis_revision: str = Query(pattern=r"^[0-9a-f]{32}$"),
+                  membership_digest: str = Query(pattern=r"^[0-9a-f]{64}$"),
+                  position: int = Query(1, ge=1), tracked: bool = False):
+    response.headers["Cache-Control"] = "no-store"
+
+    check = _original_access(flow_id, case_id, canvas_id, analysis_revision, membership_digest, tracked)
+    return trace_review.read_original(case_id, flow_id, position, check) | {
+        "case_id": case_id, "canvas_id": canvas_id, "flow_id": str(flow_id), "position": position,
+        "analysis_revision": analysis_revision, "membership_digest": membership_digest}
 
 
 @app.post("/api/flows/by-ids")
@@ -669,7 +849,7 @@ def profile(account: str, case_id: int = 1):
     return _profile(case_id, account)
 
 
-@analysis_snapshot.beside_writes("account_profile")
+@analysis_snapshot.beside_writes("account_profile", book=True)
 def _profile(case_id: int, account: str):
     from . import funds_projection, analysis_snapshot
     # The account's own records, one inside it that states no way (own_transfers) included.
@@ -682,7 +862,9 @@ def _profile(case_id: int, account: str):
         source = (f"select * from ({counterparty.leaf_source('select * from effective_flows where case_id=?')}) f"
                   " where payer_account=? or payee_account=?")
         selection = [case_id, account, account]
-    prefix = funds_projection.cte(source)
+    source, selection = (f"select f.*,payer_account=? _own_payer,payee_account=? _own_payee from ({source}) f",
+                         [account, account, *selection])
+    prefix = funds_projection.cte(source, own=True)
     def _query(sql, params):
         return db.q(prefix + sql, [*selection, *params])
     if not account:
@@ -706,21 +888,21 @@ def _profile(case_id: int, account: str):
     r["name"] = nm[0]["name"] if nm else ""
     r["top_counterparties"] = _query("""
         select acct, max(nm) as name,
-          sum(case when dir = 'out' then 1 else 0 end) as out_cnt,
+          count(*) filter (where dir = 'out' and not fact_joined) as out_cnt,
           coalesce(sum(case when dir = 'out' then amt else 0 end), 0) as out_amt,
-          sum(case when dir = 'in' then 1 else 0 end) as in_cnt,
+          count(*) filter (where dir = 'in' and not fact_joined) as in_cnt,
           coalesce(sum(case when dir = 'in' then amt else 0 end), 0) as in_amt
         from (
-          select payee_account as acct, payee_name as nm, 'out' as dir, amount as amt
+          select payee_account as acct, payee_name as nm, 'out' as dir, amount as amt, fact_joined
             from ordinary_facts where case_id = ? and payer_account = ?
           union all
-          select payer_account, payer_name, 'in', amount
+          select payer_account, payer_name, 'in', amount, fact_joined
             from ordinary_facts where case_id = ? and payee_account = ?
         ) where coalesce(acct,'')<>'' group by acct order by out_cnt desc, in_cnt desc, acct limit 20
     """, [case_id, account, case_id, account])
-    rollups = funds_projection.account_summaries(source, selection)
+    rollups = funds_projection.account_summaries(source, selection, own=True)
     empty = funds_projection.summarize_rows([])
-    sources = funds_projection.account_summaries(source, selection, selected=True)
+    sources = funds_projection.account_summaries(source, selection, selected=True, own=True)
     source_empty = funds_projection.empty_source_summary()
     r["funds"] = rollups[(3, None, None)]
     r["cnt"] = sources[(3, None, None)]["cnt"]
@@ -728,9 +910,15 @@ def _profile(case_id: int, account: str):
     for counter in r["top_counterparties"]:
         counter.update(_funds_directional(rollups.get((0, counter["acct"], account), empty),
                                           rollups.get((0, account, counter["acct"]), empty)))
-    r.update(funds_projection.source_directional_fields(sources.get((2, None, account), source_empty), sources.get((1, account, None), source_empty)))
+    incoming, outgoing = sources.get((2, None, account), source_empty), sources.get((1, account, None), source_empty)
+    r.update(funds_projection.source_directional_fields(incoming, outgoing))
+    from . import confirmed_totals
+    whole = sources[(3, None, None)]
+    r.update(confirmed_totals.of_leaf(case_id, account, source, selection, whole, incoming, outgoing) if leaf
+             else confirmed_totals.of_account(case_id, account, whole, incoming, outgoing))
     for counter in r["top_counterparties"]:
         counter.update(funds_projection.source_directional_fields(sources.get((0, counter["acct"], account), source_empty), sources.get((0, account, counter["acct"]), source_empty)))
+    confirmed_totals.of_peers(case_id, account, r["top_counterparties"])
     r["analysis_revision"] = analysis_snapshot.revision(case_id)
     r["statistics_policy"] = funds_projection.SELECTION_POLICY
     from . import source_ledger
@@ -763,37 +951,116 @@ def _directional_money(rows):
 
 # ---------------- 图谱 / 追踪 ----------------
 
+@contextmanager
+def _canvas_read(case_id, canvas_id, *, kept=False):
+    """Never wait behind a writer to retire a damaged original on snapshot exit."""
+    from . import confirmed_totals, graph_transfer
+    from .services import book_scope, upgrade_reread
+    with analysis_snapshot.case_read_snapshot(case_id, book=not kept, whole_case=not kept):
+        if books := book_scope.active:
+            books.require_projection(case_id, canvas_id)
+        if kept:
+            yield None
+            return
+        reading = confirmed_totals.Reading(case_id)
+        if (db._lock._is_owned() or reading.state != "settled"
+                or not upgrade_reread.has_pending_payment_review(case_id)):
+            yield reading
+            return
+        # Pin exactly the warm questions we just checked. Looking them up again
+        # could turn into a cold read of a damaged file inside this snapshot.
+        held = graph_transfer.held_questions(case_id, analysis_snapshot.revision(case_id))
+        if held is not None and upgrade_reread.support_is_current(held.carrier_stamps):
+            reading.questions = held
+            yield reading
+            return
+    # A cold or changed witness can require a grant retirement after the read.
+    # Reserve outside read admission and start again in one committed view.
+    reserved = db._lock.acquire(blocking=False)
+    try:
+        with analysis_snapshot.case_read_snapshot(case_id, book=True):
+            if books := book_scope.active:
+                books.require_projection(case_id, canvas_id)
+            reading = confirmed_totals.Reading(case_id)
+            if not reserved and reading.state == "settled":
+                reading.state = "pending"
+            yield reading
+    finally:
+        if reserved:
+            db._lock.release()
+
+
+@pages_beside.served("canvas")
+def whole_graph(case_id, canvas_id):
+    from . import graph_transfer
+    drawing = canvas_membership.Drawing(case_id, canvas_id)
+    with _canvas_read(case_id, canvas_id) as reading:
+        support = graph_transfer.Support.of(reading)
+        result = _graph(case_id, canvas_id, reading=reading)
+        answer = graph_transfer.Canvas(result, drawing.selected(result["membership_digest"]), support)
+    answer.check()
+    return answer
+
+
 @app.get("/api/graph", response_model=dict)
 def graph(case_id: int, canvas_id: int = 0, response: Response = None,
           frame: Annotated[str | None, Header(alias="X-FundsTrace-Graph")] = None,
           accept: Annotated[str | None, Header()] = None) -> dict | Response:
-    from . import analysis_snapshot
+    from . import graph_transfer
     from .services import book_scope
-    stream = False
-    with analysis_snapshot.case_read_snapshot(case_id, book=True):
-        if books := book_scope.active:
-            books.require_projection(case_id, canvas_id)
-        if books is None and frame and re.fullmatch(r"rows-v1(:[0-9a-f]{32})?", frame):
-            from . import graph_transfer
-            _require_canvas(case_id, canvas_id)
-            token = frame.partition(":")[2]
-            delta = graph_transfer.changes(case_id, canvas_id, token) if token else None
-            result = _graph(case_id, canvas_id, delta=delta)
-            result = graph_transfer.encode(result, case_id, canvas_id, token, delta=delta, dependencies=True)
-            stream = (accept == graph_transfer.STREAM_TYPE and len(result["nodes"]) >= graph_transfer._MIN_NODES
-                      and not result.get("_frame", {}).get("base"))
-        else:
-            result = _graph(case_id, canvas_id)
+    books = book_scope.active
+    try:
+        result, stream = _canvas_drawn(case_id, canvas_id, frame, accept)
+    except foreground.KeptWaiting:
+        result, stream = _canvas_drawn(case_id, canvas_id, frame, accept, kept=True)
     if books is None and decisions.runtime_present(app.state):
         from .services.decisions import queue
         queue.opened(app, case_id, canvas_id, (result.get("analysis_revision"), result.get("membership_digest")))
     headers = {"Cache-Control": "no-store", "Vary": "X-FundsTrace-Graph, Accept"}
+    result.check()
     if stream:
         return StreamingResponse(graph_transfer.stream_rows(result),
                                  media_type=graph_transfer.STREAM_TYPE, headers=headers)
     if response is not None:
         response.headers.update(headers)
-    return result
+    result.publish()
+    return dict(result)
+
+
+def _canvas_drawn(case_id, canvas_id, frame, accept, kept=False):
+    """The canvas for a page, and whether it is sent row by row; ``kept``: as read before the case is derived."""
+    from . import graph_transfer
+    from .services import book_scope
+    stream = False
+    books = book_scope.active
+    framed = books is None and frame and re.fullmatch(r"rows-v1(:[0-9a-f]{32})?", frame)
+    drawing = canvas_membership.Drawing(case_id, canvas_id) if framed and not kept else None
+    with _canvas_read(case_id, canvas_id, kept=kept) as reading:
+        if framed or kept:
+            _require_canvas(case_id, canvas_id)
+        token = frame.partition(":")[2] if framed else ""
+        delta = None
+        if kept:
+            result = pages_beside.found("canvas", case_id, canvas_id)
+        else:
+            support = graph_transfer.Support.of(reading)
+            if token:
+                delta = graph_transfer.changes(case_id, canvas_id, token, support=support)
+            graph = _graph(case_id, canvas_id, delta=delta, reading=reading)
+            if drawing:
+                drawing.selected(graph["membership_digest"])
+            result = graph_transfer.Canvas(graph, drawing, support)
+            result.check(partial=delta is not None)
+        if framed:
+            if result.support is not None:
+                result = graph_transfer.encode(result, case_id, canvas_id, token, delta=delta, dependencies=not kept)
+            stream = (accept == graph_transfer.STREAM_TYPE and len(result["nodes"]) >= graph_transfer._MIN_NODES
+                      and not result.get("_frame", {}).get("base"))
+        if books is None and not canvas_id:
+            draft, revision = _stored_draft(case_id, 0)
+            if revision:
+                result["canvas_draft"] = {"draft": draft, "revision": revision}
+    return result, stream
 
 
 @app.post("/api/canvas/investigation/time")
@@ -841,7 +1108,15 @@ def canvas_investigation_paths(body: canvas_investigation.PathInvestigationIn):
     with db._lock:
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
-        return canvas_investigation.paths(body)
+        case_derivation.refuse_report(body.case_id)  # the page saves the paths as a file
+        from . import confirmed_totals
+        from .services import tracing
+        # Paths run over the drawn payments. While steps wait to be drawn or decided again the answer says so, in the
+        # canvas's words, and with it the file the page saves; the other exports are refused then (_check_tracing_current).
+        # It says as well that copies of one book may still count twice: the file is made all the same.
+        waiting = [text for text in ("追踪结果待更新" if tracing.waits_on(body.case_id, body.canvas_id) else "",
+                                     confirmed_totals.notice(body.case_id)) if text]
+        return {**canvas_investigation.paths(body), **({"trace_status": " · ".join(waiting)} if waiting else {})}
 
 
 def _funds_directional(incoming, outgoing):
@@ -884,25 +1159,49 @@ def _terminal_dots(source, params, anchor_ids):
             for row in rows}
 
 
-def _decorate_terminals(nodes, source, params, dots=None):
-    """Records with no counterparty at all: exact subtotals on their own node, no node of their own."""
+def _decorate_terminals(case_id, nodes, source, params, dots=None, traced=(), waiting=None):
+    """Records with no counterparty at all: exact subtotals on their own node, no node of their own.
+    A line's dot opens its first anchor: an undecided traced step (``traced``) before a row with an open question.
+    A payment counted where another record of it is drawn adds nothing here: its line stands only to carry its dot.
+    ``waiting``: where the rows of open pair questions stand; the canvas decides which of them it asks about."""
     from . import funds_projection
-    terminals = counterparty.terminal_records(source)
+    every = counterparty.terminal_records(source)
+    rests = funds_projection.rests(case_id, source, params)
+    elsewhere = sorted({*funds_projection.terminals_counted_elsewhere(case_id, source, params), *(row["id"] for row in rests)})
+    terminals = every if not elsewhere else f"select * from ({every}) t where id not in (select unnest(?::bigint[]))"
     keys = ("_terminal_own", "_terminal_direction", "_terminal_kind")
     groups = defaultdict(list)
-    for row in db.q_raw(funds_projection.source_summary_query(terminals, keys, canonical=True), params):
+    for row in db.q_raw(funds_projection.source_summary_query(terminals, keys, canonical=True), [*params, elsewhere] if elsewhere else params):
         groups[tuple(row[key] for key in keys)].append(row)
+    if elsewhere:
+        dotted = {(dot["account"], dot["label"]) for dot in (dots or {}).values()}
+        for row in db.q_raw(f"select distinct {','.join(keys)} from ({every}) t where id in (select unnest(?::bigint[]))", [*params, elsewhere]):
+            own, direction, kind = (row[key] for key in keys)
+            if direction == "unknown" or (own, counterparty.TERMINAL_LABELS[(kind, direction)]) in dotted:
+                groups.setdefault((own, direction, kind), [])
+    # What a payment's receipts leave uncovered goes to nobody the case knows: a printed fee, or parts still to be found.
+    left = defaultdict(list)
+    for row in rests:
+        kind = "fee" if row["single"] and not row["unexplained"] else "other"
+        left[row["payer_account"], "out", kind].append(
+            {"currency": row["currency"], "amount": row["amount"], "fact_joined": row["single"], "fact_rest": row["single"]})
+        groups.setdefault((row["payer_account"], "out", kind), [])
     lines = defaultdict(list)
     for (own, direction, kind), rows in groups.items():
         label = counterparty.TERMINAL_LABELS[(kind, direction)]
         lines[own].append({"kind": kind, "direction": direction, "label": label,
-                           **funds_projection.decode_source_summary(rows)})
+                           **funds_projection.together(funds_projection.decode_source_summary(rows) if rows else funds_projection.empty_source_summary(),
+                                                       left.get((own, direction, kind)))})
         if anchors := sorted((anchor for anchor, dot in (dots or {}).items()
-                              if (dot["account"], dot["label"]) == (own, label)), key=int):
+                              if (dot["account"], dot["label"]) == (own, label)),
+                             key=lambda anchor: (anchor not in traced, int(anchor))):
             lines[own][-1]["trace_anchors"] = anchors
+        if members := sorted((flow_id for flow_id, dot in (waiting or {}).items()
+                              if (dot["account"], dot["label"]) == (own, label)), key=int):
+            lines[own][-1]["pair_members"] = members
     order = list(counterparty.TERMINAL_LABELS)
     unsettled = defaultdict(list)
-    for row in db.q_raw(f"select id,_terminal_own own from ({terminals}) t where own_transfer='unknown' order by id", params):
+    for row in db.q_raw(f"select id,_terminal_own own from ({every}) t where own_transfer='unknown' order by id", params):
         unsettled[row["own"]].append(str(row["id"]))
     for own, asked in unsettled.items():
         # A move inside the account with no way stated: its line's dot opens the record and why.
@@ -912,6 +1211,19 @@ def _decorate_terminals(nodes, source, params, dots=None):
         if node["account"] in lines:
             node["terminal_subtotals"] = sorted(lines[node["account"]],
                                                 key=lambda item: order.index((item["kind"], item["direction"])))
+
+
+def _decorate_open_rows(case_id, nodes):
+    """The rows of an account's own book that count nowhere because their direction, or whether they count, is open: one line on its node."""
+    from . import source_ledger
+    waiting = defaultdict(list)
+    for row in source_ledger.open_rows(case_id):
+        waiting[row["account"]].append(row)
+    for node in nodes:
+        if rows := waiting.get(node["account"]):
+            node["open_rows"] = {"cnt": len(rows), "amount_totals": [
+                {"currency": item["currency"], "amount": item["amount"]} for item in source_ledger.open_row_totals(rows)],
+                "source_id": rows[0]["source_id"]}
 
 
 def _journal_figures(case_id, observations, relations, funds, transactions, *, whole=True, journals=None):
@@ -944,7 +1256,7 @@ def _journal_figures(case_id, observations, relations, funds, transactions, *, w
     return ledger, None
 
 
-def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=False):
+def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=False, reading=None):
     """The canvas as drawn: the one reading of its nodes, relations and totals, whole, filtered or in a window.
 
     ``figures_only`` leaves out what a time window and its frames do not redraw: source postings, which
@@ -1001,7 +1313,6 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
             clause_params += point_params
             # A point inside a day has reached, but does not prove, its records with no proved time of day;
             # nor does any point those of the day the window ends inside.
-            from . import time_precision
             # Read from the whole canvas: a filter does not decide which records without an account are undrawn.
             unsettled = time_precision.unsettled(
                 case_id, view.until, f"select f.* from ({canvas_source}) f where true" + (" and (" + time_clause + ")" if time_clause else ""),
@@ -1080,6 +1391,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     for row in funds_projection.observation_edges(case_id, source, params):
         elsewhere[(row["payer_account"], row["payee_account"])].append(row["id"])
         counted_on[(row["payer_account"], row["payee_account"])].add((row["rep_payer"], row["rep_payee"]))
+    time_precision.show_edge_midnights(case_id, edges)
     for edge in edges:
         # DISTINCT has no order. Keep multi-line summaries stable on reread
         # (including undo) without sorting the underlying observations.
@@ -1110,20 +1422,37 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     # its own subtotal line when it has no counterparty (F31, Mid 4).
     from .services import tracing
     trace_pending = tracing.pending_on_canvas(case_id, canvas_id)
+    tracked = delta.tracked if delta else [r["flow_id"] for r in db.q_raw(
+        "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])]
+    from . import source_ledger
+    # The tracked rows whose registered question is open: the same dot, on their edge or subtotal line.
+    questions = source_ledger.open_questions(case_id, tracked)
+    asked = {item["flow_id"] for item in questions}
+    marked = asked - {item["flow_id"] for item in questions if "marked" not in item}
+    # So are those the question of another row of their table decides.
+    asked |= source_ledger.following(case_id).intersection(map(str, tracked))
     # Every two-ended original ID occurs on exactly one source/target edge.
     # The rollup counts original observations, including members folded into
     # one fact. Only an unrepresented observation can add a terminal subtotal.
     # A partial (delta) read never has one: graph_transfer keeps a frame's
     # members only when every tracked record lies on an edge, and a delta only
     # admits two-sided records (test_one_sided_members_keep_every_read_complete).
-    if delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]:
-        dots = _terminal_dots(source, params, [item["anchor_id"] for item in trace_pending])
+    from . import confirmed_totals, mirror_pairs, same_side_pairs
+    one_sided = (delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]
+                 or funds_projection.any_covered(case_id, [flow_id for edge in edges for flow_id in edge["ids"]]))
+    if one_sided:
+        traced = {item["anchor_id"] for item in trace_pending}
+        from . import counterparty_copies
+        dots = _terminal_dots(source, params, traced | asked | counterparty_copies.held_flows(case_id, tracked))
         for item in trace_pending:
             if item["anchor_id"] in dots:
                 item["subtotal"] = dots[item["anchor_id"]]
-        _decorate_terminals(nodes, source, params, dots)
-    tracked = delta.tracked if delta else [r["flow_id"] for r in db.q_raw(
-        "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])]
+        # In a time window too: a line marks only the rows this drawing counts.
+        waiting = _terminal_dots(source, params, mirror_pairs.waiting_members(case_id, canvas_id)
+                                 | same_side_pairs.waiting_members(case_id, canvas_id))
+        _decorate_terminals(case_id, nodes, source, params, dots, traced, waiting)
+    _decorate_open_rows(case_id, nodes)
+    confirmed_totals.of_nodes(reading or case_id, source, params, nodes)
     mains = [r["account"] for r in db.q("select account from effective_main_accounts where case_id=?", [case_id])]
     focus = [{"account": r["account"], "scale": r.get("scale") or 1.6}
              for r in db.q("select account,scale from focus_nodes where case_id=?", [case_id])]
@@ -1155,9 +1484,10 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         node["identity_basis"] = (readings.get(node["account"], []) + marks.get("basis", []))[:20]
         node["possible_repeats"] = {"accounts": marks.get("accounts", [])[:20], "legs": marks.get("legs", 0)}
     ledgers_unread = account_identity.unread(case_id)
+    if reading is not None and reading.state != "settled" and not ledgers_unread:
+        ledgers_unread = reading.state
     event_resolution.decorate_edges(case_id, edges)
     current_resolution = evidence_resolution.summary(case_id)
-    from . import source_ledger
     result = {"analysis_revision": analysis_snapshot.revision(case_id),
             "membership_digest": trace_review.canvas_membership(case_id, canvas_id),
             "funds": rollups[(3, None, None)],
@@ -1173,28 +1503,24 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         result["ledger_summary"] = ledger
     if note:
         edges[0]["source_observation_notice"] = result["source_observation_notice"] = note
-    from . import mirror_pairs
     if not figures_only:
         source_ledger.attach_graph(case_id, canvas_id, result, view)
         # Pending same-pair groups with both sides on this canvas (ticket P0-2).
         result["mirror_pending"] = mirror_pairs.pending_on_canvas(case_id, canvas_id)
         # Same-side rows no rule proves one payment or two (app/same_side_pairs.py).
-        from . import same_side_pairs
         result["same_side_pending"] = same_side_pairs.pending_on_canvas(case_id, canvas_id)
         result["trace_pending"] = trace_pending
         # Traced steps waiting for a re-decision (another rule, or one that failed): the canvas says so.
         result["trace_stale"] = tracing.needs_refresh(case_id)
+    source_ledger.attach_questions(result, asked - marked)  # Those bear the dot of a possible reversal.
     source_ledger.attach_reversal_suspects(case_id, result)
-    # Tracked records with nothing to draw are counted, never silently lost (B1); a window counts its own.
-    undrawn = db.q(f"""select f.currency,count(*) n,case when count(f.amount)=count(*) then sum(f.amount) end amount
-        from effective_visible_flows f
-        join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
-        where f.case_id=? and t.canvas_id=? and not {_DRAWABLE}{windowed_sql} group by f.currency order by f.currency""",
-                   [case_id, canvas_id, *windowed_params])
-    result["undrawn"] = {"count": sum(row["n"] for row in undrawn),
-                         "amount_totals": [{"currency": row["currency"],
-                                            "amount": None if row["amount"] is None else money_string(row["amount"])}
-                                           for row in undrawn]}
+    # Tracked payments with nothing to draw are counted, never silently lost (B1); a window counts its own.
+    undrawn = funds_projection.undrawn_records(
+        case_id, canvas_id, f"select f.* from effective_visible_flows f where true{windowed_sql}", windowed_params)
+    # Of a payment whose standing record a filter leaves out, another record may stand in the filtered view.
+    result["undrawn"] = funds_projection.undrawn_summary(undrawn, [] if not undrawn or view is None or view.scope != "visible" else [
+        row["id"] for row in db.q_raw(f"select f.id from ({source}) f where f.id in (select unnest(?::bigint[]))",
+                                      [*params, [row["id"] for row in undrawn]])])
     return result
 
 
@@ -1216,10 +1542,23 @@ def graph_ledgers_unread(case_id: int) -> dict:
     """The case's ``ledgers_unread`` and analysis revision alone, for a canvas to poll while its
     ledgers are being checked: it fetches the graph again once either changes."""
     from . import account_identity, analysis_snapshot
-    with analysis_snapshot.case_read_snapshot(case_id):
+    with analysis_snapshot.case_read_snapshot(case_id, whole_case=False):
         require_case(case_id)
         return {"ledgers_unread": account_identity.unread(case_id),
                 "analysis_revision": analysis_snapshot.revision(case_id)}
+
+
+class LedgersAgainIn(BaseModel):
+    case_id: int
+
+
+@app.post("/api/graph/ledgers-unread")
+def compare_ledgers_again(body: LedgersAgainIn) -> dict:
+    """Compare the case's books again after that broke off. Says how it stands then, as the read above does."""
+    from . import account_identity
+    require_case(body.case_id)
+    account_identity.compare_again(body.case_id)
+    return graph_ledgers_unread(body.case_id)
 
 
 class FocusIn(BaseModel):
@@ -1236,6 +1575,9 @@ class CanvasSaveIn(BaseModel):
     canvas_id: Optional[int] = None   # 空 = 新建（另存为）
     name: str
     snapshot: dict                    # 前端画布快照（与导出 HTML 同构）
+    # As in CanvasDraftIn. A caller that leaves them out saves without the comparison.
+    draft_known: Optional[List[str]] = Field(None, max_length=64)
+    draft_revision: Optional[str] = Field(None, pattern=r"^[0-9a-f]{32}$")
 
 
 class CanvasRenameIn(BaseModel):
@@ -1275,6 +1617,9 @@ def canvas_save(body: CanvasSaveIn):
         name = _canvas_name(body)
         if body.canvas_id:
             _stored_canvas(connection, body.case_id, body.canvas_id)
+            if body.draft_known is not None:
+                _newest_draft(connection, body.case_id, body.canvas_id, body.draft_known)
+            _renew_draft(connection, body.case_id, body.canvas_id, None, body.draft_revision or uuid.uuid4().hex)
             connection.execute("update canvases set name = ?, snapshot = ?, updated_at = current_timestamp where id = ?",
                                [name, snap, body.canvas_id])
             return {"ok": True, "canvas_id": body.canvas_id, "name": name}
@@ -1282,6 +1627,56 @@ def canvas_save(body: CanvasSaveIn):
                                        [body.case_id, name, snap]).fetchone()
         return {"ok": True, "canvas_id": created, "name": name}
     return db.canvas_write(save, len(snap))
+
+
+class CanvasDraftIn(BaseModel):
+    case_id: int = Field(gt=0)
+    canvas_id: int = Field(0, ge=0)
+    draft: dict
+    revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+    # The revisions this page has read or sent: a later write may overtake the answer to an earlier one.
+    known: List[str] = Field(default_factory=list, max_length=64)
+
+
+@app.post("/api/canvases/draft")
+def canvas_draft(body: CanvasDraftIn):
+    """Keep what the user made on a canvas without a save of his own, so that it opens again as it was left."""
+    try:
+        text = json.dumps(body.draft, ensure_ascii=False, allow_nan=False)
+        text.encode()  # Half a character pair cannot be stored.
+    except ValueError:
+        raise HTTPException(422, "画布内容无效") from None
+    if len(text) > MAX_DRAFT_CHARACTERS:
+        raise HTTPException(413, "画布内容过大")
+
+    def save(connection):
+        _stored_case(connection, body.case_id)
+        if body.canvas_id:
+            _stored_canvas(connection, body.case_id, body.canvas_id)
+        _newest_draft(connection, body.case_id, body.canvas_id, body.known)
+        _renew_draft(connection, body.case_id, body.canvas_id, text if body.draft else None, body.revision)
+        return {"ok": True}
+    return db.canvas_write(save, len(text))
+
+
+def _newest_draft(connection, case_id, canvas_id, known):
+    """Refuse a page that has not seen the newest work on this canvas: another window wrote it."""
+    row = connection.execute("select revision from canvas_drafts where case_id=? and canvas_id=?", [case_id, canvas_id]).fetchone()
+    if row and row[0] not in known:
+        raise HTTPException(409, "这张画布在另一个窗口有更新的内容，本次没有保存。请重新打开画布查看，或另存为新画布",
+                            headers={"X-FundsTrace-Canvas-Error": "draft"})
+
+
+def _renew_draft(connection, case_id, canvas_id, text, revision):
+    connection.execute("insert or replace into canvas_drafts(case_id,canvas_id,draft,revision,updated_at) "
+                       "values (?,?,?,?,current_timestamp)", [case_id, canvas_id, text, revision])
+
+
+def _stored_draft(case_id, canvas_id):
+    """(what was made since the last named save or None, its revision or None)"""
+    for row in db.q_raw("select draft,revision from canvas_drafts where case_id=? and canvas_id=?", [case_id, canvas_id]):
+        return json.loads(row["draft"]) if row["draft"] else None, row["revision"]
+    return None, None
 
 
 def _stored_case(connection, case_id):
@@ -1312,7 +1707,9 @@ def canvas_from_flows(body: CanvasFromFlowsIn):
         name = body.name.strip()
         if not name:
             raise HTTPException(400, "画布名称不能为空")
-        ids = sorted(_require_flows(body.case_id, body.flow_ids, effective=True))
+        ids, offset = _without_paired(body.case_id, sorted(_require_flows(body.case_id, body.flow_ids, effective=True)))
+        if offset:
+            raise HTTPException(422, f"所选流水中有 {offset['offset']['count']} 条已与另一份文件的冲正抵销，不能上图")
         _require_graphable(body.case_id, ids)
         if not ids:
             raise HTTPException(400, "请选择需要上图的流水")
@@ -1345,10 +1742,11 @@ def canvas_load(canvas_id: int, case_id: int = 1):
             books.require_projection(case_id, canvas_id)
         row = db.q("select id, name, snapshot from canvases where id = ? and case_id = ?",
                    [canvas_id, case_id])
+        draft, revision = (None, None) if books else _stored_draft(case_id, canvas_id)
     if not row:
         raise HTTPException(404, "画布不存在", headers={"X-FundsTrace-Canvas-Error": "missing"})
-    return {"id": row[0]["id"], "name": row[0]["name"],
-            "snapshot": json.loads(row[0]["snapshot"])}
+    return {"id": row[0]["id"], "name": row[0]["name"], "snapshot": json.loads(row[0]["snapshot"]),
+            **({"canvas_draft": {"draft": draft, "revision": revision}} if revision else {})}
 
 
 class CanvasCloneIn(BaseModel):
@@ -1396,7 +1794,7 @@ def canvas_rename(body: CanvasRenameIn):
 def canvas_delete(canvas_id: int, case_id: int = 1,
                   expected_revision: Annotated[Optional[str], Query(pattern=r"^[0-9a-f]{32}$")] = None,
                   membership_digest: Annotated[Optional[str], Query(pattern=r"^[0-9a-f]{64}$")] = None):
-    with _case_transaction(case_id):
+    with _case_transaction(case_id), canvas_membership.editing(case_id, canvas_id):
         if canvas_id <= 0:
             raise HTTPException(400, "默认画布不可删除")
         _require_canvas(case_id, canvas_id)
@@ -1411,6 +1809,7 @@ def canvas_delete(canvas_id: int, case_id: int = 1,
                 raise HTTPException(409, "画布追踪已变更，请刷新后重新确认删除",
                                     headers={"X-FundsTrace-Canvas-Error": "membership"})
         db.x("delete from canvases where id = ? and case_id = ?", [canvas_id, case_id])
+        db.x("delete from canvas_drafts where case_id = ? and canvas_id = ?", [case_id, canvas_id])
         # 画布删除时连同该画布的追踪记录（含未判定的追踪步骤）一起清理
         db.x("delete from tracked_flows where case_id = ? and canvas_id = ?", [case_id, canvas_id])
         db.x("delete from trace_pending where case_id = ? and canvas_id = ?", [case_id, canvas_id])
@@ -1434,15 +1833,16 @@ def focus_node_set(body: FocusIn):
         return {"ok": True, "account": acct, "on": False}
 
 @app.post("/api/track")
+@_with_more_memory
 def track(body: TrackIn):
-    with _case_transaction(body.case_id):
+    with _case_transaction(body.case_id), canvas_membership.editing(body.case_id, body.canvas_id):
         _require_canvas(body.case_id, body.canvas_id)
         from .services import book_scope
         if books := book_scope.active:
             if len(body.flow_ids) != 1:
                 raise HTTPException(403,"仅限所选原行")
             books.bind_live(body.case_id, body.canvas_id, body.flow_ids[0])
-        ids = _require_flows(body.case_id, body.flow_ids, effective=True)
+        ids, offset = _without_paired(body.case_id, _require_flows(body.case_id, body.flow_ids, effective=True))
         # What can be drawn is drawn; records with no account at either end are counted, not drawn (L6).
         undrawable = _undrawable(body.case_id, ids)
         ids = [flow_id for flow_id in ids if flow_id not in undrawable]
@@ -1457,13 +1857,13 @@ def track(body: TrackIn):
             tracing.affirmed(body.case_id, body.canvas_id, ids)
             tracing.reconsider(body.case_id, body.canvas_id, ids, back=back)
             after = db.q("select count(*) n from tracked_flows where case_id=? and canvas_id=?", [body.case_id, body.canvas_id])[0]["n"]
-            return {"ok": True, "added": after - before, **_undrawable_note(len(undrawable))}
-        return {"ok": True, "added": 0, **_undrawable_note(len(undrawable))}
+            return {"ok": True, "added": after - before, **_undrawable_note(len(undrawable)), **offset}
+        return {"ok": True, "added": 0, **_undrawable_note(len(undrawable)), **offset}
 
 
 @app.delete("/api/track")
 def untrack(body: TrackIn):
-    with _case_transaction(body.case_id):
+    with _case_transaction(body.case_id), canvas_membership.editing(body.case_id, body.canvas_id):
         _require_canvas(body.case_id, body.canvas_id)
         ids = _require_flows(body.case_id, body.flow_ids)
         if ids:
@@ -1477,9 +1877,10 @@ def untrack(body: TrackIn):
 
 
 @app.put("/api/track/state")
+@_with_more_memory
 def restore_track_state(body: TrackStateIn):
     """按预期集合原子恢复当前画布追踪；过期历史不得覆盖新的追踪操作。"""
-    with _case_transaction(body.case_id):
+    with _case_transaction(body.case_id), canvas_membership.editing(body.case_id, None if body.review_token else body.canvas_id):
         from .services import book_scope
         if books := book_scope.active:
             books.bind_live(body.case_id,body.canvas_id)
@@ -1496,7 +1897,7 @@ def restore_track_state(body: TrackStateIn):
         review = None
         if body.review_token is not None:
             review = trace_review.verify_selection(body.review_token, body.case_id, body.canvas_id, removed, added)
-        _require_flows(body.case_id, added, effective=True)
+        added, offset = _without_paired(body.case_id, _require_flows(body.case_id, added, effective=True))
         undrawable = _undrawable(body.case_id, added)
         added = [flow_id for flow_id in added if flow_id not in undrawable]
         if removed:
@@ -1520,13 +1921,13 @@ def restore_track_state(body: TrackStateIn):
         # A step whose anchor came back draws what the ledger proves now.
         tracked_ids = [row["flow_id"] for row in db.q(
             "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id", [body.case_id, body.canvas_id])]
-        return {"ok": True, "tracked_ids": tracked_ids, **_undrawable_note(len(undrawable))}
+        return {"ok": True, "tracked_ids": tracked_ids, **_undrawable_note(len(undrawable)), **offset}
 
 
 @app.delete("/api/graph")
 def clear_graph(case_id: int, canvas_id: int = 0):
     """清空图谱：只清当前画布的追踪（不影响其他画布）"""
-    with _case_transaction(case_id):
+    with _case_transaction(case_id), canvas_membership.editing(case_id, canvas_id):
         _require_canvas(case_id, canvas_id)
         from .services import tracing
         tracing.removed(case_id, canvas_id, [row["flow_id"] for row in db.q(
@@ -1551,7 +1952,25 @@ def track_bulk(body: BulkTrackIn):
     - direction=target 资金去向：看【收款方】(必须是主账号)在锚点之后转出的钱 → 收款方视角
     - direction=source 资金来源：看【付款方】(必须是主账号)在锚点之前收到的钱 → 付款方视角
     对应方不是主账号 → 该锚点拒绝追踪并在 skipped 中说明（本笔仍上图）。"""
-    with _case_transaction(body.case_id):
+    result, reviews = _traced(body)
+    if reviews and body.expected_ids is not None:
+        # The canvas editor first validates its tracked_ids against the
+        # graph. A fast local answer must not race that initial read.
+        result["trace_reviews"] = reviews
+    elif reviews:
+        from .services.decisions import trace_route
+        by_anchor = {str(item["anchor_id"]): item for item in result["detail"]}
+        for item in reviews:
+            if check := trace_route.schedule(app, body.case_id, body.canvas_id, int(item["anchor_id"]),
+                                             expected=item["ticket"]):
+                by_anchor[item["anchor_id"]]["model_check"] = check
+    return result
+
+
+@_with_more_memory
+def _traced(body):
+    """(the answer, the questions the models may be asked of it) of ``track_bulk``, once drawn and committed."""
+    with _case_transaction(body.case_id), canvas_membership.editing(body.case_id, body.canvas_id):
         _require_canvas(body.case_id, body.canvas_id)
         if body.expected_ids is not None:
             current = {row["flow_id"] for row in db.q(
@@ -1697,17 +2116,7 @@ def track_bulk(body: BulkTrackIn):
         if body.direction == "target" and decisions.runtime_present(app.state):
             from .services.decisions import trace_route
             reviews = trace_route.issue(body.case_id, body.canvas_id, detail)
-    if reviews and body.expected_ids is not None:
-        # The canvas editor first validates its tracked_ids against the
-        # graph. A fast local answer must not race that initial read.
-        result["trace_reviews"] = reviews
-    elif reviews:
-        by_anchor = {str(item["anchor_id"]): item for item in detail}
-        for item in reviews:
-            if check := trace_route.schedule(app, body.case_id, body.canvas_id, int(item["anchor_id"]),
-                                             expected=item["ticket"]):
-                by_anchor[item["anchor_id"]]["model_check"] = check
-    return result
+    return result, reviews
 
 
 class TraceReviewTicket(BaseModel):
@@ -1738,6 +2147,39 @@ def track_review(body: TrackReviewIn):
     return {"ok": True, "checks": checks}
 
 
+class TraceAnswerIn(BaseModel):
+    case_id: int
+    canvas_id: int = 0
+    anchor_id: int = Field(gt=0, lt=2**63)
+    direction: Literal["source", "target"]
+    verdict: Literal["chosen", "unknown", "open"]
+    # The answer the review showed ("" for none): one given since is not replaced unseen.
+    mark: str = Field(max_length=25_000, pattern=r"^((active|dormant|judged):[0-9]+(,[0-9]+)*)?$")
+    flow_ids: list[int] = Field(default_factory=list, max_length=1000)
+    review_token: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+@app.post("/api/track/answer")
+@_with_more_memory
+def answer_track(body: TraceAnswerIn):
+    """The user answers an open step in the review opened at it: these records, none of them, or takes the answer back."""
+    from .services import tracing
+    if bool(body.flow_ids) != (body.verdict == "chosen"):
+        raise HTTPException(422, "请选择要认定的原始记录")
+    with _case_transaction(body.case_id), canvas_membership.editing(body.case_id):
+        from .services import book_scope
+        if books := book_scope.active:
+            books.bind_live(body.case_id, body.canvas_id)
+        _require_canvas(body.case_id, body.canvas_id)
+        trace_review.verify_answer(body.review_token, body.case_id, body.canvas_id, body.anchor_id, body.flow_ids,
+                                   tracing.answered(body.case_id, body.canvas_id, body.anchor_id, body.direction))
+        chosen = _require_flows(body.case_id, body.flow_ids, effective=True)
+        if _undrawable(body.case_id, chosen) or _without_paired(body.case_id, chosen)[0] != chosen or not tracing.answer(
+                body.case_id, body.canvas_id, body.anchor_id, body.direction, None if body.verdict == "open" else chosen, body.mark):
+            raise HTTPException(409, "这一步已更新，请重新打开核对")
+    return {"ok": True, "anchor_id": str(body.anchor_id), "direction": body.direction, "verdict": body.verdict}
+
+
 @app.delete("/api/track/review")
 def revoke_track_review(body: TrackReviewIn):
     """End in-flight review authority without altering any user decision or tracked row."""
@@ -1762,51 +2204,92 @@ def track_refresh(body: CaseIdIn):
     return {"ok": True, "trace_stale": not current, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 
 
+@analysis_snapshot.beside_writes("context_card")
+def _review_card(case_id, canvas_id, flow_id, x, side, product):
+    """The card as the case stands: everything read, nothing written. In a snapshot no writer is kept waiting
+    and none waited for; ``__wrapped__`` reads it under the writers' lock its caller holds."""
+    from . import case_book, ledger_navigation
+    from .services import tracing
+    if db.in_read_snapshot():
+        case_book.lay_out(case_id, case_book.CARD_RECORDS)
+    _require_canvas(case_id, canvas_id)
+    with ledger_navigation.one_reading(copies_in_snapshot=True):
+        value = _context(flow_id, x, side, case_id, for_review=True)
+        card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context, product=product)
+        # The current answer of the steps traced from this anchor, with the basis of one that has nothing to decide.
+        card["review"]["trace_steps"] = tracing.traced_steps(case_id, canvas_id, flow_id)
+    return card
+
+
+# A card the case has moved on from is read again so many times beside the writers, then once under their lock.
+_CARD_READS = 3
+
+
+def _open_card(case_id, canvas_id, flow_id, x, side, previous_review):
+    """Read the card, then under the writers' lock what opening it may write: only for the case as it was read."""
+    from .services import book_scope
+    product = decisions.product_cards(app.state)
+    rule_applied = False
+    for attempt in range(_CARD_READS + 1):
+        locked = book_scope.active is not None or attempt >= _CARD_READS
+        card = None if locked else _review_card(case_id, canvas_id, flow_id, x, side, product)
+        with db._lock:
+            if books := book_scope.active:
+                books.bind_live(case_id, canvas_id, flow_id)
+            if locked:
+                card = _review_card.__wrapped__(case_id, canvas_id, flow_id, x, side, product)
+            elif not trace_review.stands(card["review"]["token"], case_id, canvas_id, flow_id):
+                trace_review.revoke(card["review"]["token"], case_id, canvas_id)
+                continue
+            if decisions.runtime_present(app.state) and previous_review is None and not rule_applied:
+                from .services.decisions import card_queue
+                if card_queue.apply_pair_rule(case_id, canvas_id, flow_id, card):
+                    trace_review.revoke(card["review"]["token"], case_id, canvas_id)
+                    rule_applied = product = True
+                    if not locked:
+                        continue
+                    card = _review_card.__wrapped__(case_id, canvas_id, flow_id, x, side, product)
+            _follow_card(case_id, canvas_id, flow_id, card, previous_review)
+            return card
+    raise AssertionError("a card read under the writers' lock is current")
+
+
+def _follow_card(case_id, canvas_id, flow_id, card, previous_review):
+    """What follows from opening this card, under the writers' lock it was found current in."""
+    if previous_review is not None:
+        # Only a receipt of this very review can bridge a revision change.
+        if receipt := trace_review.pair_receipt(previous_review, case_id, canvas_id, flow_id, card):
+            card["review"]["pair_check_receipt"] = receipt
+        else:
+            try:
+                trace_review._require(previous_review, case_id, canvas_id, anchor_id=flow_id)
+            except HTTPException:
+                trace_review.revoke(card["review"]["token"], case_id, canvas_id)
+                raise
+    if decisions.runtime_present(app.state):
+        from .services.decisions import card_queue, trace_route
+        # Bind both questions to the same live card before a fast answer can
+        # change the revision. The existing single status follows the pair first.
+        polling = previous_review is not None
+        pair = card_queue.pairing(app, case_id, canvas_id, flow_id, card, check_only=polling)
+        route = trace_route.schedule(app, case_id, canvas_id, flow_id, card, check_only=polling)
+        if check := pair or route:
+            card["review"]["model_check"] = check
+        if pair and route:
+            card["review"]["model_checks"] = [pair, route]
+
+
 @app.get("/api/context/{flow_id}")
 def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", case_id: int = 1,
             review: bool = False, canvas_id: int = 0,
             previous_review: str | None = Header(None, alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
-    with db._lock:
-        from .services import book_scope
-        if books := book_scope.active:
-            books.bind_live(case_id, canvas_id, flow_id)
-        if review:
-            _require_canvas(case_id, canvas_id)
-        value = _context(flow_id, x, side, case_id, for_review=review)
-        if not review:
-            return value
-        card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context,
-                                 product=decisions.product_cards(app.state))
-        # The current answer of the steps traced from this anchor, with the basis of one that has nothing to decide.
-        from .services import tracing
-        if decisions.runtime_present(app.state):
-            from .services.decisions import card_queue
-            if previous_review is None and card_queue.apply_pair_rule(case_id, canvas_id, flow_id, card):
-                trace_review.revoke(card["review"]["token"], case_id, canvas_id)
-                value = _context(flow_id, x, side, case_id, for_review=True)
-                card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context, product=True)
-        card["review"]["trace_steps"] = tracing.traced_steps(case_id, canvas_id, flow_id)
-        if previous_review is not None:
-            # Only a receipt of this very review can bridge a revision change.
-            if receipt := trace_review.pair_receipt(previous_review, case_id, canvas_id, flow_id, card):
-                card["review"]["pair_check_receipt"] = receipt
-            else:
-                try:
-                    trace_review._require(previous_review, case_id, canvas_id, anchor_id=flow_id)
-                except HTTPException:
-                    trace_review.revoke(card["review"]["token"], case_id, canvas_id)
-                    raise
-        if decisions.runtime_present(app.state):
-            from .services.decisions import trace_route
-            # Bind both questions to the same live card before a fast answer can
-            # change the revision. The existing single status follows the pair first.
-            polling = previous_review is not None
-            pair = card_queue.pairing(app, case_id, canvas_id, flow_id, card, check_only=polling)
-            route = trace_route.schedule(app, case_id, canvas_id, flow_id, card, check_only=polling)
-            if check := pair or route:
-                card["review"]["model_check"] = check
-            if pair and route:
-                card["review"]["model_checks"] = [pair, route]
+    if not review:
+        with db._lock:
+            from .services import book_scope
+            if books := book_scope.active:
+                books.bind_live(case_id, canvas_id, flow_id)
+            return _context(flow_id, x, side, case_id)
+    card = _open_card(case_id, canvas_id, flow_id, x, side, previous_review)
     if previous_review is not None:
         return card
     scope = getattr(app.state, "desktop_official_trace_scope", None)
@@ -1844,6 +2327,18 @@ class ContextSummaryIn(BaseModel):
     flow_ids: list[Annotated[int, Field(gt=0, lt=2**63)]] = Field(max_length=2548)
 
 
+class ContextWindowIn(ContextSummaryIn):
+    start: str = Field(default="", max_length=40)
+    end: str = Field(default="", max_length=40)
+
+
+@app.post("/api/context/window")
+def context_window(body: ContextWindowIn,
+                   review_token: str = Header(alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
+    with db._lock:
+        return trace_review.clock_window(review_token, body.case_id, body.canvas_id, body.flow_ids, body.start, body.end)
+
+
 @app.post("/api/context/summary")
 def context_summary(body: ContextSummaryIn,
                     review_token: str = Header(alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
@@ -1860,8 +2355,12 @@ def context_record(anchor_id: int, flow_id: int, case_id: int, canvas_id: int = 
     result = trace_review.original(case_id, canvas_id, anchor_id, flow_id, review_token,
                                    product=decisions.product_cards(app.state))
     from . import source_ledger
+    from .services import import_answers
     with db.read_lock():
         note = source_ledger.direction_question_note(case_id, flow_id)
+        question = import_answers.question_of(case_id, flow_id)
+    if question:
+        result["question"] = question
     if note:
         # The yellow dot of an undecided direction opens this explanation.
         result["message"] = note + (" " + result["message"] if result.get("message") else "")
@@ -1938,6 +2437,8 @@ def _context(flow_id, x, side, case_id, *, for_review=False):
         row["book"] = "self" if row["self_account"] == acct else "counter" if row["self_account"] else ""
         if for_review and (not own or row["book"] != "self") and row.get("context_relation") in {"before", "after"}:
             row["context_relation"] = "unordered"
+    if not for_review:  # The review marks its rows as it decorates them.
+        time_precision.show_midnights(case_id, [f, *rows])
     result = {"anchor": f, "side": side, "account": acct, **window}
     from . import analysis_snapshot
     result["analysis_revision"] = analysis_snapshot.revision(case_id)
@@ -2208,13 +2709,13 @@ def account_ids_template():
 
 
 @app.post("/api/account-ids/import")
-async def account_ids_import(case_id: int = Form(...), file: UploadFile = File(...)):
+def account_ids_import(case_id: int = Form(...), file: UploadFile = File(...)):
     """批量导入账号-身份证对照表（xlsx/csv，自动识别「账号」「身份证」列）"""
     require_case(case_id)
     suffix = Path(file.filename or "").suffix.lower() or ".csv"
     if suffix == ".xls":
         raise HTTPException(400, "旧版 .xls 请另存为 .xlsx 后导入")
-    content = await file.read(importer.ID_TABLE_MAX_BYTES + 1)
+    content = file.file.read(importer.ID_TABLE_MAX_BYTES + 1)
     if len(content) > importer.ID_TABLE_MAX_BYTES:
         raise HTTPException(400, "账号身份证表不能超过 16MiB")
     try:
@@ -2265,7 +2766,7 @@ def _photo_dir(case_id: int) -> Path:
 @contextmanager
 def _photo_transaction(case_id):
     """Keep a filesystem backup until the matching database change commits."""
-    with db._lock, tempfile.TemporaryDirectory(prefix="funds-trace-photo-") as tmp:
+    with db._lock, photo_files, tempfile.TemporaryDirectory(prefix="funds-trace-photo-") as tmp:
         directory = _photo_dir(case_id)
         backup = Path(tmp) / "photos"
         had_photos = False
@@ -2280,10 +2781,10 @@ def _photo_transaction(case_id):
         except BaseException:
             # A failed backup has not authorized any mutation of the source.
             if prepared:
-                if directory.exists():
-                    shutil.rmtree(directory)
+                # A file that cannot be removed (a virus scanner reads it) must not keep the others from coming back.
+                shutil.rmtree(directory, ignore_errors=True)
                 if had_photos:
-                    shutil.copytree(backup, directory)
+                    shutil.copytree(backup, directory, dirs_exist_ok=True)
             raise
 
 
@@ -2313,10 +2814,10 @@ def _circle_avatar(src: bytes, ring: str, cx: float = 0.5, cy: float = 0.5, r: f
 
 
 @app.post("/api/account-photos/set")
-async def account_photo_set(case_id: int = Form(...), account: str = Form(...),
-                            file: UploadFile = File(...),
-                            crop_cx: float = Form(0.5), crop_cy: float = Form(0.5),
-                            crop_r: float = Form(0.5)):
+def account_photo_set(case_id: int = Form(...), account: str = Form(...),
+                      file: UploadFile = File(...),
+                      crop_cx: float = Form(0.5), crop_cy: float = Form(0.5),
+                      crop_r: float = Form(0.5)):
     """上传节点照片（存原图与裁剪参数，展示时按需生成圆形头像）"""
     require_case(case_id)
     acct = account.strip()
@@ -2325,7 +2826,7 @@ async def account_photo_set(case_id: int = Form(...), account: str = Form(...),
     ext = Path(file.filename or "").suffix.lower()
     if ext not in _PHOTO_EXTS:
         raise HTTPException(400, "仅支持 jpg/png/webp/bmp 图片")
-    content = await file.read(MAX_PHOTO_BYTES + 1)
+    content = file.file.read(MAX_PHOTO_BYTES + 1)
     if len(content) > MAX_PHOTO_BYTES:
         raise HTTPException(400, "图片不能超过 8MB")
     from PIL import Image
@@ -2368,52 +2869,71 @@ def account_photo_clear(body: AccountIdIn):
     return {"ok": True, "cleared": True}
 
 
+def _photo_original(case_id, account):
+    """The account's photo as committed: its row and its file's bytes. An opened canvas asks for every photo it
+    draws, so this waits for no writer; a photo replaced or cleared meanwhile is missing."""
+    with db.read_snapshot():
+        require_case(case_id)
+        row = db.q("select fname, updated_at, crop_cx, crop_cy, crop_r "
+                   "from effective_account_photos where case_id = ? and account = ?", [case_id, account])
+    if not row:
+        raise HTTPException(404, "无照片")
+    if not photo_name(row[0]["fname"]):
+        raise HTTPException(409, "照片文件名无效")
+    path = _photo_dir(case_id) / row[0]["fname"]
+    try:
+        with photo_files:
+            return row[0], path, path.read_bytes()
+    except FileNotFoundError:
+        raise HTTPException(404, "照片文件缺失") from None
+
+
+def _keep_avatar(cache, original, content):
+    """Only the writer changes the photo folder: while another holds it, the picture is drawn again next time."""
+    if not db._lock.acquire(blocking=False):
+        return
+    try:
+        with photo_files:
+            if original.exists():
+                try:
+                    cache.write_bytes(content)
+                except OSError:
+                    cache.unlink(missing_ok=True)  # never half a picture
+    except OSError:
+        pass
+    finally:
+        db._lock.release()
+
+
 @app.get("/api/account-photos/orig")
 def account_photo_orig(case_id: int, account: str):
     """原图（重新裁剪用）"""
-    with _case_transaction(case_id):
-        row = db.q("select fname from effective_account_photos where case_id = ? and account = ?",
-                   [case_id, account])
-        if not row:
-            raise HTTPException(404, "无照片")
-        if not photo_name(row[0]["fname"]):
-            raise HTTPException(409, "照片文件名无效")
-        p = _photo_dir(case_id) / row[0]["fname"]
-        if not p.exists():
-            raise HTTPException(404, "照片文件缺失")
-        media = {".png": "image/png", ".webp": "image/webp", ".bmp": "image/bmp"}.get(p.suffix.lower(), "image/jpeg")
-        return Response(p.read_bytes(), media_type=media)
+    _, path, content = _photo_original(case_id, account)
+    media = {".png": "image/png", ".webp": "image/webp", ".bmp": "image/bmp"}.get(path.suffix.lower(), "image/jpeg")
+    return Response(content, media_type=media)
+
 
 @app.get("/api/account-photos/img")
 def account_photo_img(case_id: int, account: str, ring: str = "#4caf7d"):
     """圆形头像（ring=描边色；按存的裁剪参数生成，重新裁剪后自动更新）"""
-    with _case_transaction(case_id):
-        if not re.match(r"^#[0-9a-fA-F]{6}$", ring):
-            ring = "#4caf7d"
-        row = db.q("select fname, updated_at, crop_cx, crop_cy, crop_r "
-                   "from effective_account_photos where case_id = ? and account = ?", [case_id, account])
-        if not row:
-            raise HTTPException(404, "无照片")
-        d = _photo_dir(case_id)
-        if not photo_name(row[0]["fname"]):
-            raise HTTPException(409, "照片文件名无效")
-        orig = d / row[0]["fname"]
-        if not orig.exists():
-            raise HTTPException(404, "照片文件缺失")
-        cx = 0.5 if row[0].get("crop_cx") is None else row[0]["crop_cx"]
-        cy = 0.5 if row[0].get("crop_cy") is None else row[0]["crop_cy"]
-        cr = 0.5 if row[0].get("crop_r") is None else row[0]["crop_r"]
-        h = _photo_hash(account)
-        stamp = str(row[0].get("updated_at") or "").replace("-", "").replace(":", "").replace(" ", "")
-        stamp += _photo_hash(row[0]["fname"] + "|" + repr((cx, cy, cr)))
-        cache = d / f"{h}.{stamp}.{ring.lstrip('#')}.png"
-        if not cache.exists():
-            try:
-                cache.write_bytes(_circle_avatar(orig.read_bytes(), ring.upper(), cx, cy, cr))
-            except Exception as e:
-                raise HTTPException(500, f"头像生成失败: {e}")
-        return Response(cache.read_bytes(), media_type="image/png",
-                        headers={"Cache-Control": "max-age=3600"})
+    if not re.match(r"^#[0-9a-fA-F]{6}$", ring):
+        ring = "#4caf7d"
+    row, original, content = _photo_original(case_id, account)
+    cx, cy, cr = (0.5 if row.get(key) is None else row[key] for key in ("crop_cx", "crop_cy", "crop_r"))
+    stamp = str(row.get("updated_at") or "").replace("-", "").replace(":", "").replace(" ", "")
+    stamp += _photo_hash(row["fname"] + "|" + repr((cx, cy, cr)))
+    cache = original.with_name(f"{_photo_hash(account)}.{stamp}.{ring.lstrip('#')}.png")
+    try:
+        with photo_files:
+            avatar = cache.read_bytes()
+    except OSError:
+        try:
+            avatar = _circle_avatar(content, ring.upper(), cx, cy, cr)
+        except Exception as e:
+            raise HTTPException(500, f"头像生成失败: {e}")
+        _keep_avatar(cache, original, avatar)
+    return Response(avatar, media_type="image/png", headers={"Cache-Control": "max-age=3600"})
+
 
 # ---------------- 导出 ----------------
 
@@ -2756,7 +3276,8 @@ class GraphPdfIn(BaseModel):
 # The facts the canvas copies under a G6 model's ``data`` (collectGraphSnapshot
 # in static/app.js); /api/graph rows carry the same keys on the row itself.
 _HTML_NODE_FACTS = ("out_cnt", "in_cnt", "out_amt", "in_amt", "out_totals", "in_totals", "out_funds", "in_funds",
-                    "out_observation_count", "in_observation_count", "is_main", "is_same_name", "source_ledger")
+                    "out_observation_count", "in_observation_count", "is_main", "is_same_name", "source_ledger",
+                    "in_certainty", "out_certainty", "questions_elsewhere")
 _HTML_EDGE_FACTS = ("cnt", "ids", "amount_totals", "total", "currencies", "funds", "event_summary",
                     "pending_observation_count", "pending_pair_observation_count", "funds_pending",
                     "time_basis_pending", "kind", "source_ledger", "source_ledger_label", "counted_elsewhere",
@@ -2827,6 +3348,9 @@ def _html_node_label(row):
         totals = line.get("amount_totals") or []
         money = "\n".join(_html_money(item.get("amount"), item.get("currency", "CNY")) for item in totals) or "—"
         label += f"\n{line.get('label', '')} {line.get('cnt', '—')}笔·{money}"
+    if waiting := row.get("open_rows"):
+        money = "\n".join(_html_money(item["amount"], item["currency"]) for item in waiting["amount_totals"])
+        label += f"\n收付待定 {waiting['cnt']}条·{money}"
     return label
 
 
@@ -2874,6 +3398,7 @@ def _html_snapshot_models(nodes, edges, width, height):
     def finite(value):
         return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
+    nodes, edges = transaction_time.written_times(nodes), transaction_time.written_times(edges)
     rows = [index for index, node in enumerate(nodes) if isinstance(node, dict) and "id" not in node
             and "account" in node]
     unplaced = [index for index in rows if not (finite(nodes[index].get("x")) and finite(nodes[index].get("y")))]
@@ -2960,7 +3485,7 @@ def _check_tracing_current(case_id, canvas_id):
 
     The page reads the canvas again on the refusal, which has them decided. Call under db._lock."""
     from .services import tracing
-    if tracing.waits_on(case_id, canvas_id):
+    if case_derivation.waits(case_id) or tracing.waits_on(case_id, canvas_id):
         raise HTTPException(409, "追踪结果待更新，请稍后再导出", headers={"X-FundsTrace-Canvas-Error": "revision"})
 
 
@@ -2983,14 +3508,32 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         if not note:
             return ""
         # Two-ledger groups, then same-side groups (D8): both still counted as
-        # recorded; then rows whose direction is undecided (not counted).
+        # recorded; then the rows whose registered question is open.
         return "；".join(text for text in (
             mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)),
             same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id, flow_ids),
                                  same_side_pairs.outside_count(case_id, canvas_id, flow_ids)),
-            source_ledger.direction_question_export_note(
-                source_ledger.direction_question_count(case_id, canvas_id, flow_ids),
-                source_ledger.question_counts(case_id))) if text)
+            source_ledger.question_export_note(case_id, canvas_id, flow_ids),
+            _open_money_note(case_id, canvas_id, flow_ids)) if text)
+
+
+def _open_money_note(case_id, canvas_id, flow_ids):
+    """How much of an export's sums is not certain, or that nothing of them is (confirmed_totals)."""
+    from . import confirmed_totals
+    chosen = flow_ids
+    if canvas_id is not None:
+        tracked = {row["flow_id"] for row in db.q_raw("select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
+        chosen = tracked if flow_ids is None else tracked.intersection(map(int, flow_ids))
+    if not chosen:
+        return ""
+    state, part = confirmed_totals.open_among(case_id, chosen)
+    if state != "settled":
+        return "各份流水的比对没有完成，笔数和金额尚未确认"
+    fewer, _ = part.pop(None, (0, None))
+    return "，".join(text for text in (
+        "图中合计含待认定的 " + "、".join((f"{count:,} 笔 " if count else "") + _html_money(None if amount is None else money_string(amount), currency)
+                                 for currency, (count, amount) in part.items()) if part else "",
+        f"另有 {fewer:,} 笔可能与另一币种的一笔是同一笔，金额不受影响" if fewer else "") if text)
 
 
 def _graph_png_bytes(image: str) -> bytes:
@@ -3103,6 +3646,7 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         _check_canvas_membership(case_id, canvas_id, membership_digest)
         _check_tracing_current(case_id, canvas_id)
         rows, pending = _tracked_export_data(case_id, canvas_id)
+        time_precision.show_midnights(case_id, rows)
         # 「原始账簿观察」 lists the selected observations in the same order as 「追踪流水」.
         original_rows = sorted(rows, key=lambda row: (*transaction_time.order_key(row), row["id"]))
         from . import source_ledger
@@ -3128,9 +3672,22 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         same_side = same_side_pairs.pending_on_canvas(case_id, canvas_id)
         undecided = funds_projection.undecided_by_currency(
             case_id, [group["group_key"] for group in two_sided], [group["group_key"] for group in same_side])
+        for currency, count in source_ledger.question_counts(
+                source_ledger.open_questions(case_id, [row["id"] for row in original_rows])).items():
+            undecided[currency] = undecided.get(currency, 0) + count
+        # What of each currency's sum is certain, and what an open question may take away.
+        from . import confirmed_totals
+        shown = [row["id"] for row in original_rows if not row.get("source_ledger")]
+        certain = confirmed_totals.Reading(case_id)
+        certainty = confirmed_totals.of_records(certain, shown, transactions)
+        if certain.state == "settled" and any(confirmed_totals.is_open(certain, flow_id) for flow_id in shown):
+            for row in rows:
+                row["undecided"] = "待认定" if confirmed_totals.is_open(certain, row["id"]) else ""
         mirror_note = mirror_pairs.least_count_note(len(two_sided))
         same_side_note = same_side_pairs.note(len(same_side),
                                               same_side_pairs.outside_count(case_id, canvas_id))
+        question_note = source_ledger.question_export_note(case_id, canvas_id)
+        open_rows = source_ledger.open_rows(case_id)
         registry = {}
         if resolution:
             wanted = {row[side + "_account"] for row in rows for side in ("payer", "payee")
@@ -3143,9 +3700,37 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
                 params=[case_id, canvas_id, case_id])
             registry = {item["account"]: item for item in metadata}
     snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows,
-                "transactions": transactions, "undecided": undecided}
+                "transactions": transactions, "undecided": undecided, "open_rows": open_rows, "certainty": certainty}
     return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot, mirror_note=mirror_note,
-                             same_side_note=same_side_note)
+                             same_side_note=same_side_note, question_note=question_note)
+
+
+_CERTAINTY_COLUMNS = ("已确认笔数", "已确认金额", "待认定笔数", "待认定金额")
+
+
+def _certainty_cells(certainty, currency):
+    """A currency's cells of 「资金统计」: what is certain, and beside it what an open question may take away."""
+    if certainty["confirmed"] is None:
+        return dict.fromkeys(_CERTAINTY_COLUMNS, "比对未完成")
+    sure, waiting = ({item["currency"]: item for item in certainty[part]["amount_totals"]}.get(
+        currency, {"count": 0, "amount": "0.00"}) for part in ("confirmed", "open"))
+    return dict(zip(_CERTAINTY_COLUMNS, (sure["count"], sure["amount"], waiting["count"], waiting["amount"])))
+
+
+def _certainty_text(certainty, currencies):
+    """「资金统计」's certain and open parts in one line, from the same cells."""
+    if certainty["confirmed"] is None:
+        return "比对未完成"
+    return "；".join("{}：已确认 {} 笔 {}，待认定 {} 笔 {}".format(currency or "币种待定", *_certainty_cells(certainty, currency).values())
+                    for currency in currencies) or "没有交易"
+
+
+def _corroboration_text(funds):
+    """What both books of a payment prove. A payment only one book reports counts all the same, so this is no second total."""
+    ranges = "；".join(f"{item['currency'] or '币种待定'} " + (item["lower"] if item["lower"] == item["upper"] else f"{item['lower']} 至 {item['upper'] or '未确定'}")
+                      for item in funds["totals"])
+    return (f"原始记录能互相证明为同一事件的有 {funds['confirmed_event_count']} 笔，其余 {funds['unresolved_observation_count']} 条只凭来源记录计入。"
+            f"金额下限只含互证的事件，上限把其余记录各当作一笔：{ranges or '0.00'}。这是另一种证据范围，不改变上面的已确认与待认定。")
 
 
 def _tracked_export_data(case_id, canvas_id):
@@ -3158,17 +3743,23 @@ def _tracked_export_data(case_id, canvas_id):
         from effective_visible_flows f join tracked_flows tf on tf.flow_id = f.id
         where tf.case_id = ? and tf.canvas_id = ? and f.case_id = ? order by f.trade_time
     """, [case_id, canvas_id, case_id])
+    # Drawn before the other file came: the canvas shows neither half of the pair, nor does its workbook.
+    shown = set(_without_paired(case_id, [row["id"] for row in rows])[0])
+    rows = [row for row in rows if row["id"] in shown]
     if not rows:
         raise HTTPException(400, "当前画布没有已追踪的流水")
+    flow_remarks.add(case_id, rows)
     return rows, _pending_accounts(case_id, canvas_id)
 
 
 def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, registry, snapshot=None, mirror_note="",
-                      same_side_note=""):
+                      same_side_note="", question_note=""):
     cols = {"trade_time": "交易时间", "trade_no": "交易流水号",
             "payer_name": "付款户名", "payer_account": "付款账号", "payer_bank": "付款开户行",
             "payee_name": "收款户名", "payee_account": "收款账号", "payee_bank": "收款开户行",
             "amount": "交易金额", "currency": "币种", "summary": "摘要", "channel": "渠道", "id": "流水ID"}
+    if any(row.get("source_remarks") for row in rows):
+        cols["source_remarks"] = "原件备注"
     if any(row.get("source_ledger") for row in rows):
         rows = [dict(row) for row in rows]
         for row in rows:
@@ -3193,9 +3784,11 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
         cols["own_transfer"] = "本人账户内划转"
     if snapshot:
         cols.update(event_id="已关联事件ID", event_state="事件证据状态", observation_count="所选原分录数")
+    if any(row.get("undecided") for row in rows):
+        cols["undecided"] = "同笔认定"
     if any(row.get("fact_pair_pending") for row in rows):
         rows = [{**row,
-                 "pending_note": "来源记录金额；经济事件结论见分析修订的统一资金投影" if row.get("fact_pair_pending") else ""}
+                 "pending_note": "来源记录金额；两侧互证情况见分析修订" if row.get("fact_pair_pending") else ""}
                 for row in rows]
         cols["pending_note"] = "资金关联说明"
     if current_resolution:
@@ -3217,14 +3810,12 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
         rows = [{**row, **transaction_time.public(row)} for row in rows]
         cols.update(trade_time_wall="来源壁钟", trade_time_original="来源时间原文", trade_time_offset="来源偏移",
                     trade_time_utc="UTC瞬间", trade_time_basis="时间依据")
-    df = pd.DataFrame(rows, columns=list(cols)).rename(columns=cols)[list(cols.values())]
     # Excel's datetime representation/readers round to milliseconds. Preserve
-    # the original timestamp as text, just as exact money and IDs below.
-    def timestamp_text(value):
-        if value is None or pd.isna(value):
-            return None
-        return value.isoformat(sep=" ") if hasattr(value, "isoformat") else str(value)
-    df["交易时间"] = df["交易时间"].map(timestamp_text)
+    # the original timestamp as text, just as exact money and IDs below. A day
+    # whose time is unknown stands alone: as text it still sorts before the
+    # day's own times, and Excel's date functions read it.
+    rows = transaction_time.written_times(rows)
+    df = pd.DataFrame(rows, columns=list(cols)).rename(columns=cols)[list(cols.values())]
     # Excel numbers cannot preserve all DECIMAL(18,2) cents or bigint IDs.
     df["交易金额"] = df["交易金额"].map(lambda value: money_string(value) if value is not None and not pd.isna(value) else None)
     df["流水ID"] = df["流水ID"].map(str)
@@ -3232,15 +3823,26 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
     with TableWorkbook(buf) as w:
         df.pipe(w.add, "追踪流水")
         if snapshot and "funds" in snapshot:
-            pd.DataFrame([{"币种": item["currency"] or "币种待定", "交易笔数": item["count"], "交易金额": item["amount"],
+            # A currency may hold nothing but rows that wait: no money, still something to decide.
+            totals = snapshot["transactions"]
+            waiting = sorted(set(snapshot["undecided"]) - {item["currency"] for item in totals})
+            pd.DataFrame([{"币种": item["currency"] or "币种待定", **_certainty_cells(snapshot["certainty"], item["currency"]),
+                           "交易笔数": item["count"], "交易金额": item["amount"],
                            "所选原分录数": item["observations"], "待认定组数": snapshot["undecided"].get(item["currency"], 0),
                            "修订": snapshot["analysis_revision"]}
-                          for item in snapshot["transactions"]],
-                         columns=["币种", "交易笔数", "交易金额", "所选原分录数", "待认定组数", "修订"],
+                          for item in [*totals, *({"currency": currency, "count": 0, "amount": "0.00", "observations": 0}
+                                                  for currency in waiting)]],
+                         columns=["币种", *_CERTAINTY_COLUMNS, "交易笔数", "交易金额", "所选原分录数", "待认定组数", "修订"],
                          ).pipe(w.add, "资金统计")
+            if snapshot["open_rows"]:
+                pd.DataFrame([{"来源文件": row["filename"], "表区": row["member_path"], "原始行": row["source_row"],
+                               "交易时间": row["written_time"], "金额": row["amount"], "币种": row["currency"] or "币种待定",
+                               "摘要": row["summary"], "收付方向": "待定，未计入资金统计", "说明": row["note"]}
+                              for row in snapshot["open_rows"]]).pipe(w.add, "收付待定")
             originals = snapshot["observations"]
             if any(row.get("trade_time_utc") is not None for row in originals):
                 originals = [{**row, **transaction_time.public(row)} for row in originals]
+            originals = transaction_time.written_times(originals)
             original_cols = {"id": "原流水ID", "trade_time": "交易时间", "raw_self_account": "本方账号",
                              "amount": "观察金额", "balance": "本方原余额", "currency": "币种",
                              "raw_payer_account": "付款账号", "raw_payee_account": "收款账号", "trade_no": "原流水号"}
@@ -3255,13 +3857,12 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
             for key in ("amount", "balance"):
                 original[key] = original[key].map(lambda value: money_string(value) if value is not None and not pd.isna(value) else None)
             original["id"] = original["id"].map(str)
-            original["trade_time"] = original["trade_time"].map(timestamp_text)
             original[list(original_cols)].rename(columns=original_cols).pipe(w.add, "原始账簿观察")
         # 待调取账号：当前画布出现、但尚未导入其本人流水的对手账户。
         pending = pending.copy()
         for column in ("首次交易", "末次交易"):
             if column in pending:
-                pending[column] = pending[column].map(timestamp_text)
+                pending[column] = pending[column].map(transaction_time.written)
         pending.pipe(w.add, "待调取账号")
         # 账户卡号：画布标签用最近交易的卡号，其余卡号只在悬停和节点详情里看得到；这里逐账户列出，不改口径。
         # 认定合并的其他号码：同一本账另一份导出所写的号码（account_identity），只在认定已生效、不在核对中时列出。
@@ -3292,24 +3893,31 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 ("分析修订", snapshot["analysis_revision"]),
                 ("金额含义", "有效交易按已确认事件计一次；来源记账保留原值和标注方向，不直接相加认定资金总额。零额贡献为零；只有完整抵销依据才认定已匹配抵销。客观余额差不是跨账户资金流量或本金。"),
                 ("事件统计范围", "当前画布选择中的有效交易进入资金统计；来源记账另列，原始账簿观察完整保留各自金额和余额。"),
-                ("统一资金投影", json.dumps(snapshot.get("funds"), ensure_ascii=False)),
-                ("事件证据", json.dumps(events, ensure_ascii=False) if events else "无可确认事件作用域"),
+                ("已确认与待认定", _certainty_text(snapshot["certainty"], [*(item["currency"] for item in snapshot["transactions"]), *waiting])),
+                ("两侧互证范围", _corroboration_text(snapshot["funds"])),
+                ("事件证据", f"已关联事件 {events['confirmed_events']} 个，涉及原记录 {events['confirmed_entries']} 条；互相矛盾 {events['conflict_entries']} 条。" if events
+                 else "无可确认事件作用域"),
             ], columns=["项目", "说明"]).pipe(w.add, "分析修订")
         if coverage is not None:
             pd.DataFrame([
                 ("流水口径", "当前画布的有效追踪流水；已匹配的冲正／撤销双方退出统计，普通退款仍保留，不代表结算净额或完整清算结果。"),
                 ("覆盖范围", "以下完整性仅限本案已导入反馈来源的资金语义，不表示银行提供的数据齐全。"),
-                ("资金效果未确定记录数", coverage["unresolved_records"]),
+                *((name, coverage[key]) for name, key in (("未导入的文件数", "unread_files"), ("未导入的工作表数", "unread_sheets")) if coverage.get(key)),
+                ("资金效果未确定记录数", coverage["unresolved_records"] - coverage.get("unread_file_records", 0)),
                 ("非资金事件记录数", coverage["non_monetary_records"]),
-                ("已匹配冲正撤销事件数", coverage.get("cancelled_records", 0)),
+                ("已匹配冲正撤销记录数", coverage.get("cancelled_records", 0) + coverage.get("reversed_records", 0)),
+                ("来源标记未成功的记录数", coverage.get("failed_records", 0)),
                 ("保留原始流水中退出分析的笔数", coverage.get("excluded_flows", 0)),
                 ("已导入来源资金语义是否完整", "是" if coverage["financial_interpretation_complete"] else "否"),
                 ("未确定记录", "资金效果未确定的记录未计入流水统计；非资金事件单独保留，不计入金额与交易笔数。"),
                 ("统计策略", "evidence-bounded-funds-v1"),
-            ] + ([("同笔待认定", mirror_note)] if mirror_note else [])
+            ] + ([("已确认与待认定", "已确认是无论待认定的答案如何都成立的笔数和金额；待认定是可能与别的同一笔、答案定下后可能减去的部分。两者相加即交易笔数和交易金额。")]
+                 if (snapshot or {}).get("certainty") else [])
+              + ([("同笔待认定", mirror_note)] if mirror_note else [])
               + ([("同侧待认定", same_side_note)] if same_side_note else [])
+              + ([("原行待判定", question_note)] if question_note else [])
               + ([("解析修订", current_resolution["revision"]),
-                   ("账务记录口径", "相同有据原件副本共享记录；两侧账本的同一笔（120 秒内或按日期规则）计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).pipe(w.add, "统计口径")
+                   ("账务记录口径", "相同有据原件副本共享记录；两侧账本的同一笔（120 秒内、同流水号或按日期规则）计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).pipe(w.add, "统计口径")
     fname = f"追踪流水_案件{case_id}.xlsx"
     return Response(
         buf.getvalue(),
@@ -3317,13 +3925,22 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(fname)}"})
 
 
+_ACCOUNT_CERTAINTY_COLUMNS = ("已确认总额", "待认定转出笔数", "待认定转出金额", "待认定转入笔数", "待认定转入金额")
+
+
+def _known_money(value):
+    return None if value is None else money_string(value)
+
+
 def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
     """待调取账号清单：当前画布图谱中出现、但未导入其本人流水的账户。
     排除口径：本案仍有以该账号为 self_account 的流水；其流水疑似截断或银行写明超限的仍列入。主账号角色不代表已取得账簿。
     本方流水不限当前画布；同币种内按交易总额降序。"""
     ledgers = {r["account"] for r in db.q("""
-        select distinct coalesce(e.entity_id,f.self_account) as account from flows f
+        select distinct coalesce(e.entity_id,a.account,s.account,f.self_account) as account from flows f
         left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='self'
+        left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account
+        left join card_account_aliases a on a.case_id=f.case_id and a.card=coalesce(s.account,f.self_account)
         where f.case_id = ? and f.self_account is not null and f.self_account <> ''
     """, [case_id])}
     from . import funds_projection
@@ -3335,22 +3952,37 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
 
     source = """select f.* exclude(currency),coalesce(f.currency,'') currency from effective_flows f join tracked_flows tf on tf.flow_id=f.id
         where tf.case_id=? and tf.canvas_id=? and f.case_id=?"""
-    nodes = db.q_raw(funds_projection.cte(source) + f""", t as (select * from selected_facts)
+    nodes = db.q_raw(funds_projection.cte(source, ends=True) + f""", t as (select * from selected_facts)
         select x.account as account, coalesce(x.currency, '') currency, list(distinct x.name) as names,
-               sum(case when x.ispay = 1 then 1 else 0 end) as out_cnt,
+               count(*) filter (where x.ispay = 1 and not x.fact_joined) as out_cnt,
                {total(1)} as out_amt,
-               sum(case when x.ispay = 0 then 1 else 0 end) as in_cnt,
+               count(*) filter (where x.ispay = 0 and not x.fact_joined) as in_cnt,
                {total(0)} as in_amt,
                {transaction_time.sql_bounds("x")},
                max(case when exists(select 1 from effective_main_accounts ma where ma.case_id=? and ma.account=x.account) then 1 else 0 end) as is_main,
                max(case when exists(select 1 from effective_main_accounts ma where ma.case_id=? and ma.account<>x.account and ma.name<>'' and ma.name=x.name) then 1 else 0 end) as is_same_name
         from (
-            select payer_account as account, payer_name as name, 1 as ispay, amount, trade_time, trade_time_utc, currency from t
+            select payer_account as account, payer_name as name, 1 as ispay, amount, trade_time, trade_time_utc, currency, fact_joined from t
             union all
-            select payee_account, payee_name, 0, amount, trade_time, trade_time_utc, currency from t
+            select payee_account, payee_name, 0, amount, trade_time, trade_time_utc, currency, fact_joined from t
         ) x where coalesce(x.account,'')<>''
         group by x.account, coalesce(x.currency, '')
     """, [case_id, canvas_id, case_id, case_id, case_id])
+    from . import confirmed_totals
+    certain_now = confirmed_totals.Reading(case_id)
+    settled = certain_now.state == "settled"
+    waiting = confirmed_totals.open_by_drawn_account(certain_now, source, [case_id, canvas_id, case_id])
+
+    def certain(node):
+        """What of the two sums is certain, and what an open question may take away of each."""
+        if not settled:
+            return dict.fromkeys(_ACCOUNT_CERTAINTY_COLUMNS, "比对未完成")
+        got, paid = (part.get(node["currency"], (0, 0)) for part in waiting.get(node["account"], ({}, {})))
+        sums = [node["out_amt"], paid[1], node["in_amt"], got[1]]
+        whole = None if None in sums else sum(map(money_decimal, sums[::2])) - sum(map(money_decimal, sums[1::2]))
+        return dict(zip(_ACCOUNT_CERTAINTY_COLUMNS, (None if whole is None else money_string(whole), str(paid[0]), _known_money(paid[1]),
+                                                     str(got[0]), _known_money(got[1]))))
+
     # An account whose own ledger stops at an export's limit is to be asked for again.
     from .services import export_limits
     incomplete, files = export_limits.incomplete_ledgers(case_id)
@@ -3404,9 +4036,10 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
             "转入金额": None if n["in_amt"] is None else money_string(n["in_amt"]),
             "交易总额": None if n["out_amt"] is None or n["in_amt"] is None
                        else money_string(money_decimal(n["out_amt"]) + money_decimal(n["in_amt"])),
+            **certain(n),
             "首次交易": n["tmin"],
             "末次交易": n["tmax"],
-            "备注": note + "；来源记录合计，确认同笔计一次；经济事件结论见分析修订的统一资金投影；收支合计不代表本金。",
+            "备注": note + "；来源记录合计，确认同笔计一次；两侧互证情况见分析修订；收支合计不代表本金。",
         })
     for account, seen in sorted(located.items()):
         if account in noted:
@@ -3417,7 +4050,7 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
             # No effective transaction and so no currency: the amounts are
             # absent (empty cells, like other missing values), not zero money.
             "序号": len(out) + 1, "户名": name, "账号": account, "币种": "",
-            "转出笔数": "0", "转出金额": None, "转入笔数": "0", "转入金额": None, "交易总额": None,
+            "转出笔数": "0", "转出金额": None, "转入笔数": "0", "转入金额": None, "交易总额": None, **dict.fromkeys(_ACCOUNT_CERTAINTY_COLUMNS),
             "首次交易": None, "末次交易": None,
             "备注": f"仅见来源记账，资金效果待核（{shown}）；原值与方向依来源标注，未计入有效交易合计。"
                     + (f"来源户名不一致（{'、'.join(names)}）。" if len(names) > 1 else ""),
@@ -3425,7 +4058,7 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
     for (source_id, member, said), _entry in sorted(files.items()):
         name = originals[source_id] + ("" if member == "table.csv" else f"／{member}")
         out.append({"序号": len(out) + 1, "户名": "", "账号": "（原件未写明账号）", "币种": "",
-                    "转出笔数": "0", "转出金额": None, "转入笔数": "0", "转入金额": None, "交易总额": None,
+                    "转出笔数": "0", "转出金额": None, "转入笔数": "0", "转入金额": None, "交易总额": None, **dict.fromkeys(_ACCOUNT_CERTAINTY_COLUMNS),
                     "首次交易": None, "末次交易": None, "备注": f"{said}（原件 {name}）"})
     return pd.DataFrame(out)
 

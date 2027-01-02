@@ -11,7 +11,7 @@ from app.services import import_column_decision
 from app.services.decisions import evidence_import, import_queue, import_readings
 from app import db, table_import
 from test_automatic_table_import import preview
-from test_decisions_import_queue import asked_column, models, staged  # noqa: F401
+from test_decisions_import_queue import models, staged  # noqa: F401
 from test_folder_evidence import complete
 
 HEAD = ["交易时间", "本方账号", "对方账号", "收支标志", "交易金额", "余额", "摘要"]
@@ -155,26 +155,50 @@ def test_the_cached_preview_is_not_taken_for_another_reading():
 
 
 def test_a_late_answer_keeps_the_unit_the_rule_settled(client, make_case, models, monkeypatch):
-    from app.services.decisions import calibration, import_assessed, import_queue, review
+    from app.services.decisions import import_party_proof
     from test_api_v1 import poll
+    from test_import_party_second_book import ASKED, OWN, _calibrate, account, book, meaning, reviewer
 
-    models[1]["answer"] = lambda _role, text: ("summary", 0.95) if asked_column(text) == "C7" else ("NONE", 0.99)
-    model = calibration.model_revision(client.app.state.model_runtime, review.REVIEW_VERSION)
-    monkeypatch.setattr(calibration, "ENTRIES", tuple(calibration.Entry(
-        "import", import_assessed.CLAIM, "summary__whole_column", import_assessed.question(narrowed), model,
-        0.8, None, 300, 0, "0" * 64) for narrowed in (False, True)))
+    # Money out goes to three people whose own books are in the case, in yuan; money in comes from a fourth.
+    lines, yuan = _rows(), [f"{Decimal(row[4]):.2f}" for row in _rows(scale=1)]
+    party = [3 if row[3] == "收入" else n // 2 % 3 for n, row in enumerate(lines)]
+    number = [f"SYNB2026{n:04d}77" for n in range(len(lines))]
+    models[1]["answer"] = lambda _role, text: ("PARTY" if meaning(text) else "NONE", 0.99)
+    reviewer.__wrapped__(monkeypatch)  # for this test alone: as a fixture it would answer in every test of this file
+    _calibrate(client, monkeypatch, import_party_proof.PATH)
     case = make_case()
-    view = preview(client, case, _csv(_rows(), **UNKNOWN, 摘要="业务事由"))
+    paid = [(row[0], to, amount, no) for row, to, amount, no in zip(lines, party, yuan, number) if to < 3]
+    for to in range(3):
+        book(client, case, paid, to)
+    content = "\n".join(",".join(line) for line in [
+        ["交易时间", "本方账号", "本方户名", ASKED, "对方户名", "收支标志", UNKNOWN["交易金额"], UNKNOWN["余额"], "摘要", "交易流水号", "币种"],
+        *([row[0], OWN, "合成甲", account(to), f"合成{to}", *row[3:], no, "CNY"]
+          for row, to, no in zip(lines, party, number))]).encode() + b"\n"
+    view = preview(client, case, content)
     assert import_queue.settle(client.app, 10)
     [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert (decision["field"], decision["admission"]) == ("counter_account", "auto")
+
+    def state(import_id):
+        """The frozen readings of an import, and the (amount, other party) of the rows the case holds of this book."""
+        [session] = db.q_raw("select request_json from import_sessions where import_id=?", [import_id])
+        readings = import_column_decision.frozen_readings(json.loads(session["request_json"]))
+        flows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations&page_size=100").json()["items"]
+        return ([(item["reading"], item["column"], item["value"]) for item in readings],
+                sorted((row["amount"], row["payer_account"] if row["payee_account"] == OWN else row["payee_account"])
+                       for row in flows if row["self_account"] == OWN))
+
     assert complete(client, case, view, ready=True)["result"]["ok"] == 24
+    readings, rows = state(view["import_id"])
+    # The second books tell the three they belong to already; the fourth is told by the column alone.
+    assert readings == [("unit", 7, "分")] and [amount for amount, _ in rows] == sorted(yuan)
+    assert account(3) not in {other for _, other in rows}
     late = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions/apply", json={
         "ready_revision": view["ready_evidence"]["revision"],
         "column_decisions": [{"receipt_id": decision["position"], "confirmed_by_user": False}]}).raise_for_status().json()
     assert late["committed"] is True and poll(client, case, late["import_id"])["result"]["ok"] == 24
-    rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations&page_size=100").json()["items"]
-    assert len(rows) == 24 and {row["summary"] for row in rows} == {"合成"}
-    assert sorted(row["amount"] for row in rows) == sorted(f"{Decimal(row[4]):.2f}" for row in _rows(scale=1))
+    assert late["import_id"] != view["import_id"]
+    assert state(late["import_id"]) == ([("unit", 7, "分")], sorted(zip(yuan, map(account, party))))
 
 
 def test_an_unproved_unit_still_waits_for_the_user(client, make_case):
@@ -220,8 +244,9 @@ def _without_unit(rows):
 
 
 @pytest.mark.parametrize("seen", [True, False], ids=["withheld", "refused_by_the_parser"])
-@pytest.mark.parametrize("good", [{**UNKNOWN}, {"余额": "本次余额"}], ids=["unit", "balance_rule"])
+@pytest.mark.parametrize("good", [{**UNKNOWN}, {"余额": "Ledger Balance"}], ids=["unit", "balance_rule"])
 def test_one_region_left_open_takes_nothing_from_another(client, make_case, monkeypatch, seen, good):
+    # Ledger Balance: a heading no rule names. 当前余额 is read by its own steps.
     if not seen:
         monkeypatch.setattr(import_readings, "_silent_beside", lambda *_args: False)
     rows = _rows(scale=100 if "交易金额" in good else 1)
@@ -261,24 +286,29 @@ def test_a_rule_refused_after_a_reading_leaves_the_preview_the_session_holds(cli
     monkeypatch.setattr(imports, "repreview", repreview)
     case = make_case()
     view = preview(client, case, _zip(**{"甲/明细.csv": _csv(_rows(), **UNKNOWN),
-                                         "乙/明细.csv": _csv(_rows(scale=1), 余额="本次余额")}), filename="合成.zip")
+                                         "乙/明细.csv": _csv(_rows(scale=1), 余额="Ledger Balance")}), filename="合成.zip")
     assert "unknown_unit" not in view["table_summary"]["reason_counts"]
     job = complete(client, case, view, ready=True)
-    assert job["stage"] == "done" and job["result"]["ok"] == view["table_summary"]["accepted"]
+    # Both files print one ledger: what the second lists again supports the first's rows and adds none.
+    result = job["result"]
+    assert job["stage"] == "done" and result["ok"] + result["rows_dup"] == view["table_summary"]["accepted"]
+    assert result["ok"] > 0
 
 
 @pytest.mark.parametrize("unit_open", [False, True])
 def test_rows_that_need_the_user_once_read_hold_the_upload(client, make_case, unit_open):
-    def table(note, unit_open=False, **size):
-        renamed = UNKNOWN if unit_open else {"余额": "余额(元)"}
-        head = [*[renamed.get(name, name) for name in HEAD], "交易流水号"]
+    """Ten rows under the numbers of ten booked before, with one more column of notes, in tables without an own
+    account: held for the user. (Another summary alone holds none any more, ruling of 2026-12-24.)"""
+    def table(unit_open=False, more=False, **size):
+        renamed = {**(UNKNOWN if unit_open else {"余额": "余额(元)"}), "本方账号": "付款账号", "对方账号": "收款账号"}
+        head = [*[renamed.get(name, name) for name in HEAD], "交易流水号", *(["备注"] if more else [])]
         rows = _rows(scale=100 if unit_open else 1)[:size.get("n")]
         return "\n".join(",".join(line) for line in [
-            head, *[[*row[:6], note, f"SYN{i:04}"] for i, row in enumerate(rows)]]).encode() + b"\n"
+            head, *[[*row, f"SYN{i:04}", *(["附注"] if more else [])] for i, row in enumerate(rows)]]).encode() + b"\n"
 
     case = make_case()
-    assert complete(client, case, preview(client, case, table("合成", n=10)), ready=True)["result"]["ok"] == 10
-    view = preview(client, case, table("另一种写法", unit_open), filename="再传.csv")
+    assert complete(client, case, preview(client, case, table(n=10)), ready=True)["result"]["ok"] == 10
+    view = preview(client, case, table(unit_open, more=True), filename="再传.csv")
     assert view["table_summary"]["accepted"] == 14 and view["automatic"] is False
 
 

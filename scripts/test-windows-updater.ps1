@@ -45,6 +45,7 @@ if (($PrivateVersion.Split('.')[0..2] -join '.') -cne $NextVersion) {
 }
 $FixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('FundsTrace private updater ' + [guid]::NewGuid().ToString('N'))
 $PreparedCertificate = $null; $Report = $null; $Failed = $false; $Relaunched = $null
+$WorkspaceProbe = $null
 $Stage = 'privateCertificate'
 try {
     [void](New-Item -ItemType Directory -Path $FixtureRoot)
@@ -95,8 +96,9 @@ try {
     }
     $Stage = 'updatedWorkspace'
     . (Join-Path $ProjectRoot 'desktop/tests/installed-update-relaunch.ps1')
+    $WorkspaceProbe = @{step='window-identity'}
     $ReadyWindow = $Relaunched.MainWindowHandle
-    $UpdatedBackend = Wait-UpdatedWorkspace $Relaunched $InstallRoot $UserRoot $ExpectedCaseId 'SYN prior installer lifecycle case'
+    $UpdatedBackend = Wait-UpdatedWorkspace $Relaunched $InstallRoot $UserRoot $ExpectedCaseId 'SYN prior installer lifecycle case' -Probe $WorkspaceProbe
     $Report.checks['installedUpdateAutoRelaunch'] = $true
     $Report.checks['installedUpdateExactResources'] = $true
     $Stage = 'updatedNormalClose'
@@ -137,9 +139,24 @@ public static class FundsTracePrivateUpdateWindowState {
     if ($null -eq $Report) { $Report=@{ status='failed'; failedCheck=$Stage } }
     if ($Report.status -cne 'failed') { $Report.status='failed'; $Report.failedCheck=$Stage }
     $Report['wrapperFailedCheck']=$Stage
-    $Report['failureType']=$_.Exception.GetType().FullName
     $Report['failureLine']=$_.InvocationInfo.ScriptLineNumber
-    $Report['failureId']=$(if ($_.FullyQualifiedErrorId -cmatch '^[A-Za-z0-9_.,:+-]{1,160}$') { $_.FullyQualifiedErrorId } else { 'UNCLASSIFIED' })
+    if ($Stage -ceq 'updatedWorkspace') {
+        # Even a syntactically simple PowerShell error ID can contain the thrown text.
+        $Report['failureType'] = 'UNCLASSIFIED'
+        foreach ($Type in @('System.Management.Automation.RuntimeException', 'System.Management.Automation.MethodInvocationException',
+                            'System.Management.Automation.CmdletInvocationException', 'System.Management.Automation.ItemNotFoundException')) {
+            if ($Type -ceq $_.Exception.GetType().FullName) { $Report['failureType'] = $Type }
+        }
+        if ($null -ne $WorkspaceProbe) {
+            $Report['failureDetail'] = Get-UpdatedWorkspaceFailure $WorkspaceProbe
+        } else {
+            $Report['failureDetail'] = @{kind='WORKSPACE_ERROR'; step='probe-load'}
+        }
+        $Report['failureId'] = $Report.failureDetail.kind
+    } else {
+        $Report['failureType']=$_.Exception.GetType().FullName
+        $Report['failureId']=$(if ($_.FullyQualifiedErrorId -cmatch '^[A-Za-z0-9_.,:+-]{1,160}$') { $_.FullyQualifiedErrorId } else { 'UNCLASSIFIED' })
+    }
     [Console]::Error.WriteLine("Native update cycle failed at $Stage.")
 } finally {
     try {

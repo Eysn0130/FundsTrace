@@ -94,9 +94,9 @@ def import_trial(client, case, raw=TRIAL_CSV, header=2):
 def pair_trial(client, case, *, confirmed=False, day_only=False):
     values = entries()
     if not confirmed:
-        values[-1].update({"交易时间": "2038-02-04 09:00:04", "交易流水号": "SYN-FIRST-LATE"})
+        values[-1].update({"交易时间": "2038-02-04 09:00:04", "交易流水号": "SYN-FIRST-LATE1"})
         values.append({**values[-1], "交易时间": "2038-02-04" if day_only else "2038-02-04 09:00:05",
-                       "交易流水号": "SYN-SECOND-LATE"})
+                       "交易流水号": "SYN-SECOND-LATE1"})
         if day_only:
             prefix = "SYN-" + "X" * 116
             values[1]["交易流水号"] = prefix + "A"
@@ -411,12 +411,15 @@ def test_trial_holds_a_registered_account_with_a_contrary_note_until_remapped(cl
     case = make_case()
 
     with monkeypatch.context() as isolated:
-        configure(client, isolated, ModelStub(lambda *_: pytest.fail("registered conflict must skip the models")))
+        configure(client, isolated, ModelStub(lambda *_: pytest.fail("nothing here asks a model")))
         view, route, body = import_trial(client, case, raw)
         assert view["automatic"] and view["table_summary"]["unresolved"] == 0
         assert view["layout_model_trial"] and view["layout_model_trial_conflict"]
+        # Two columns head the own account (F84): which one it is may be asked, and nothing enters meanwhile.
+        configure(client, isolated, ModelStub(lambda *_: None))
         report = client.post(route, json=body).json()
-        assert (report["state"], report["reason"], report["first_calls"]) == ("pending", "source_role_conflict", 0)
+        assert report["state"] in {"pending", "unavailable"} and report["first_calls"] == 2
+        assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
         base = route.removesuffix("/layout-review/model-trial")
         blocked = client.post(base + "/commit", json={"mode": view["mode"], "mapping": view["mapping"]})
         assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "trial_source_role_conflict"
@@ -488,7 +491,7 @@ def test_only_verifiable_cited_pair_conflict_invokes_recheck(client, make_case, 
     assert selection == {"status": "review_only", "choice": packet["candidates"][1]["id"],
                          "refs": [packet["candidates"][1]["id"]], "gap": None}
     material = json.dumps(stub.calls[0][1], ensure_ascii=False)
-    for private in (packet["packet_sha256"], body["review_token"], "SYN-A", "SYN-FIRST-LATE", "record_url"):
+    for private in (packet["packet_sha256"], body["review_token"], "SYN-A", "SYN-FIRST-LATE1", "record_url"):
         assert private not in material
     assert "independent_voucher_reference" not in material and "source_slip_reference" not in material
 
@@ -536,7 +539,7 @@ def test_same_day_midnight_cannot_supply_earlier_trade_time_evidence(client, mak
 
 def trace_trial(client, case, rows):
     found = import_books(client, case, rows)
-    source, target = found["SYN-B-SOURCE"], found["SYN-B-TARGET"]
+    source, target = found["SYN-B1-SOURCE"], found["SYN-B1-TARGET"]
     context = review(client, case, target["id"], x=10)
     path, body, packet = ask_flow(client, case, target["id"], context, "trace_source", source["id"])
     return path.replace("review-assistance", "review-model-trial"), body, packet, found
@@ -763,8 +766,8 @@ def test_joint_trace_has_a_case_bound_durable_receipt_for_the_complete_selection
         book_row("B", "B", "D", "75.00", "0.00", 2, 3, "TARGET2"),
     ]
     found = import_books(client, case, rows)
-    source = found["SYN-B-SOURCE"]["id"]
-    targets = [found[f"SYN-B-{code}"]["id"] for code in ("TARGET", "TARGET2")]
+    source = found["SYN-B1-SOURCE"]["id"]
+    targets = [found[f"SYN-B1-{code}"]["id"] for code in ("TARGET", "TARGET2")]
     card = review(client, case, source, x=10)
     route = f"/api/v1/cases/{case}/review-model-trial"
     body = {"kind": "trace_target", "review_token": card["review"]["token"], "anchor_id": source, "canvas_id": "0"}
@@ -803,7 +806,7 @@ def test_joint_sources_and_targets_share_the_same_book_capacity(client, make_cas
         book_row("B", "B", "T2", "10.00", "125.00", 4, 5, "T2"),
     ]
     ledger = import_books(client, case, rows)
-    names = {label: ledger[f"SYN-B-{label}"]["id"] for label in ("S1", "S2", "T1", "T2")}
+    names = {label: ledger[f"SYN-B1-{label}"]["id"] for label in ("S1", "S2", "T1", "T2")}
     opened = review(client, case, names["T1"], x=10)
     route = f"/api/v1/cases/{case}/review-model-trial"
     body = {"kind": "trace_source", "review_token": opened["review"]["token"], "anchor_id": names["T1"], "canvas_id": "0",
@@ -826,8 +829,8 @@ def test_trace_exposes_verified_time_exclusion_without_a_monetary_range(client, 
         book_row("B", "B", "T", "40.00", "", 0, 1, "TARGET"),
         book_row("B", "S", "B", "40.00", "", 1, 2, "SOURCE"),
     ])
-    credit = ledger["SYN-B-SOURCE"]["id"]
-    debit = ledger["SYN-B-TARGET"]["id"]
+    credit = ledger["SYN-B1-SOURCE"]["id"]
+    debit = ledger["SYN-B1-TARGET"]["id"]
     card = review(client, case, debit, x=10)
     url = f"/api/v1/cases/{case}/review-model-trial"
     body = {"kind": "trace_source", "review_token": card["review"]["token"], "anchor_id": debit,
@@ -862,7 +865,7 @@ def test_query_book_blank_peer_needs_a_distinct_original_account(client, make_ca
     rows = [row(**{"查询帐号": account, "查询卡号": "00001201", "交易对方账卡号": "",
                    "交易对方名称": "", "借贷标志": marker, "币种": "CNY", "交易金额": "30.00",
                    "交易时间": clock, "交易流水号": ref, "凭证号": ref, "交易是否成功": "成功"})
-            for marker, clock, ref in (("贷", "20460113090000", "SYN-IN"), ("借", "20460113100000", "SYN-OUT"))]
+            for marker, clock, ref in (("贷", "20460113090000", "SYN-IN"), ("借", "20460113100000", "SYN-OUT1"))]
     view = preview(client, case, workbook(rows, headers=table_source_roles._TRANSACTION_QUERY_ONLY), "query-book.xlsx")
     assert complete(client, case, view)["stage"] == "done"
     root = f"/api/v1/cases/{case}"
@@ -991,7 +994,7 @@ def test_trace_incomplete_balances_can_leave_distinguishable_model_leads(client,
         "proposal", "first_agreement", 2, 0)
     assert result["packet"]["facts"]["conditional_group_share"] is None
     assert result["packet"]["facts"]["attribution_status"] == "unknown"
-    assert result["packet"]["selection"]["choice"] == f"F{found['SYN-B-MIX-OUT']['id']}"
+    assert result["packet"]["selection"]["choice"] == f"F{found['SYN-B1-MIX-OUT']['id']}"
 
 
 def test_trace_accepts_complete_originals_with_a_truncated_reference_window(client, make_case, monkeypatch):
@@ -1022,7 +1025,7 @@ def test_confirmed_pair_exposes_a_separate_book_entry_without_confirming_another
         book_row("B", "A", "B", "37.41", "2037.41", 0, 1, "FIRST"),
         book_row("B", "A", "B", "37.41", "2074.82", 1, 2, "SECOND"),
     ])
-    anchor, peer, distinct = (found[key]["id"] for key in ("SYN-A-FIRST", "SYN-B-FIRST", "SYN-B-SECOND"))
+    anchor, peer, distinct = (found[key]["id"] for key in ("SYN-A1-FIRST", "SYN-B1-FIRST", "SYN-B1-SECOND"))
     view = review(client, case, anchor, x=10)
     body = {"review_token": view["review"]["token"], "canvas_id": "0", "anchor_id": anchor, "kind": "pair"}
     checked = client.post(f"/api/v1/cases/{case}/review-model-trial", json=body)
@@ -1032,7 +1035,7 @@ def test_confirmed_pair_exposes_a_separate_book_entry_without_confirming_another
     assert value["receipt"]["observations"] == 2
     assert set(value["receipt"]["refs"]) == {f"F{anchor}", f"F{peer}"}
     [pending] = value["packet"]["facts"]["open_book_postings"]
-    assert pending == {"ref": f"F{distinct}", "witness_ref": f"F{peer}", "reference": "SECOND",
+    assert pending == {"ref": f"F{distinct}", "witness_ref": f"F{peer}", "reference": "SECOND1",
                        "reason": "book_posting_needs_opposite_ledger"}
     row = next(item for item in value["packet"]["records"] if item["id"] == pending["ref"])
     assert row["locator"]["source_row"] == 4

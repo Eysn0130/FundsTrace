@@ -9,7 +9,7 @@ from scripts import release_evidence as evidence
 from scripts.transfer_windows_candidate import standard_archive
 from test_candidate_recheck import (
     APPLICATION_EXE, BACKEND_EXE, BACKEND_OK, CLOSE_FLAGS, ONLINE, PNG, change_report,
-    current_reports, icon_report, synthetic_baseline,
+    current_reports, icon_report, synthetic_baseline, update_user_reports,
 )
 from test_release_evidence import (
     ASAR, ASAR_PATH, HOST_REPORT, SOURCE, RUN, candidate, packaged_host, sha, write_json, startup_candidate,
@@ -126,9 +126,20 @@ def fresh_candidate(candidate, *, version="0.1.13", baseline=None, update=True, 
             value["files"].append(dict(path=path, bytes=len(data), sha256=sha(data)))
     value["checks"]["freshInstallerLifecycle"] = "passed"
     value["freshUserCompatibilitySha256"] = sha(fresh["compatibility.json"])
+    updated = {}
+    if baseline:
+        updated = {name.removeprefix("update-user/"): data for name, data in update_user_reports(reports).items()}
+        value["checks"]["inAppUpdate"] = "passed"
+        value["updateUserCompatibilitySha256"] = sha(updated["compatibility.json"])
+        (base / "update-user").mkdir()
+        for name, data in updated.items():
+            (base / "update-user" / name).write_bytes(data)
+        standard_archive(base / "update-user", base / evidence.UPDATE_ARCHIVE, updated)
     write_json(base / "windows-candidate.json", value)
     sums = base / "windows-candidate.sha256"
     with sums.open("a") as output:
+        for name, data in updated.items():
+            output.write(f"{sha(data)}  build/desktop/update-user/{name}\n")
         for item in value["files"]:
             if item["path"].startswith("build/desktop/electron/win-unpacked/"):
                 output.write(f"{item['sha256']}  {item['path']}\n")
@@ -143,7 +154,8 @@ def fresh_candidate(candidate, *, version="0.1.13", baseline=None, update=True, 
     summary = json.loads((base / "release-verification.json").read_text())
     if baseline:
         summary.update(upgradeBaseline=baseline, installerUpgradeFrom=baseline["prior"]["version"],
-                       sourceRun=run, sourceAttempt="1")
+                       sourceRun=run, sourceAttempt="1",
+                       updateUserArchiveSha256=sha((base / evidence.UPDATE_ARCHIVE).read_bytes()))
     summary["freshUserArchiveSha256"] = sha((base / evidence.FRESH_ARCHIVE).read_bytes())
     write_json(base / "release-verification.json", summary)
     return base, installer, fresh
@@ -163,6 +175,64 @@ def test_v021_requires_llama_receipt_alongside_existing_fresh_evidence(candidate
     assert manifest["sourceAttempt"] == "1"
     write_json(output / "manifest.json", {**manifest, "sourceAttempt": "2"})
     with pytest.raises(ValueError, match="sourceAttempt"):
+        evidence.verify_evidence(output)
+
+
+@pytest.mark.parametrize("fault,reason", [
+    ("undeclared", "requires in-app update"), ("not-run", "did not run"), ("no-archive", "Missing|regular|exist"),
+    ("extra", "update-user ZIP members"), ("missing", "Missing lifecycle report"), ("data", "upgradedFactsUnchanged"),
+    ("feed", "Production update"), ("sum", "Update-user ZIP checksum"),
+])
+def test_the_public_archive_holds_the_in_app_update_and_reads_it_again(candidate, tmp_path, fault, reason):
+    base, installer, _ = fresh_candidate(candidate, version="0.2.1")
+    bind_llama(base)
+    output = tmp_path / "archive"
+    params = dict(tag="v0.2.1", source_commit=SOURCE, source_run=RUN, source_attempt="1", installer=installer)
+    if fault in ("undeclared", "not-run", "no-archive"):
+        path = base / "windows-candidate.json"
+        value = json.loads(path.read_text())
+        if fault == "undeclared":
+            del value["checks"]["inAppUpdate"], value["updateUserCompatibilitySha256"]
+        elif fault == "not-run":
+            value["checks"]["inAppUpdate"] = "not-run"
+        else:
+            (base / evidence.UPDATE_ARCHIVE).unlink()
+        write_json(path, value)
+        with pytest.raises((ValueError, OSError), match=reason):
+            evidence.prepare_evidence(base, output, **params)
+        return
+    evidence.prepare_evidence(base, output, **params)
+    root = output / "evidence"
+    assert (root / evidence.UPDATE_ARCHIVE).read_bytes() == (base / evidence.UPDATE_ARCHIVE).read_bytes()
+    items = evidence._standard_contents(root / evidence.UPDATE_ARCHIVE)
+    assert evidence.UPDATE_REPORTS <= set(items)
+    if fault == "extra":
+        items["other.json"] = b"{}"
+    elif fault == "missing":
+        del items["native-production-update.json"]
+    elif fault in ("data", "feed"):
+        name, field, wrong = (("native-installer-smoke.json", "inAppUpdateDataChecks.upgradedFactsUnchanged", False)
+                              if fault == "data" else
+                              ("native-production-update.json", "updateCycle.privateFixtureOnly", False))
+        report = json.loads(items[name])
+        change_report(report, field, wrong)
+        items[name] = json.dumps(report).encode()
+    with zipfile.ZipFile(root / evidence.UPDATE_ARCHIVE, "w") as archive:
+        for name, data in items.items():
+            archive.writestr(name, data)
+    if fault != "sum":
+        # Everything around the archive agrees, so only the reading of the reports can refuse it.
+        summary = json.loads((root / "release-verification.json").read_text())
+        summary["updateUserArchiveSha256"] = sha((root / evidence.UPDATE_ARCHIVE).read_bytes())
+        write_json(root / "release-verification.json", summary)
+        sums = root / "windows-candidate.sha256"
+        lines = [line for line in sums.read_text().splitlines() if "/update-user/" not in line]
+        lines += [f"{sha(data)}  build/desktop/update-user/{name}" for name, data in items.items()]
+        sums.write_text("\n".join(lines) + "\n")
+        rehash(output, "release-verification.json")
+        rehash(output, "windows-candidate.sha256")
+    rehash(output, evidence.UPDATE_ARCHIVE)
+    with pytest.raises(ValueError, match=reason):
         evidence.verify_evidence(output)
 
 

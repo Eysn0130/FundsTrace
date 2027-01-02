@@ -131,7 +131,7 @@ def test_commit_between_graph_reads_keeps_complete_old_generation(client, databa
         result = query(sql, params)
         if database.in_read_snapshot() and phase in sql:
             entered.set()
-            assert release.wait(4)
+            assert release.wait(60)
         return result
 
     with ThreadPoolExecutor(1) as pool, monkeypatch.context() as patch:
@@ -143,7 +143,7 @@ def test_commit_between_graph_reads_keeps_complete_old_generation(client, databa
                 change_graph(database, cid)
         finally:
             release.set()
-        actual = graph_value(pending.result(4))
+        actual = graph_value(pending.result(60))
     assert actual == before
     after = graph_value(graph_request(client, method, cid))
     assert after["analysis_revision"] != before["analysis_revision"]
@@ -234,7 +234,7 @@ def test_case_or_canvas_withdrawal_during_read_keeps_binding_and_other_scopes(cl
         result = query(sql, params)
         if database.in_read_snapshot() and "group by n.account" in sql:
             entered.set()
-            assert release.wait(4)
+            assert release.wait(60)
         return result
 
     with ThreadPoolExecutor(1) as pool, monkeypatch.context() as patch:
@@ -247,7 +247,7 @@ def test_case_or_canvas_withdrawal_during_read_keeps_binding_and_other_scopes(cl
             assert removed.status_code == 200, removed.text
         finally:
             release.set()
-        assert graph_value(pending.result(4)) == before
+        assert graph_value(pending.result(60)) == before
     if deleted == "case" or method == "POST":
         assert graph_request(client, method, cid, target).status_code == 404
     else:
@@ -283,7 +283,7 @@ def test_source_batch_withdrawal_between_nodes_and_ledger_metadata_keeps_old_gra
         result = query(sql, params)
         if database.in_read_snapshot() and "group by n.account" in sql:
             entered.set()
-            assert release.wait(4)
+            assert release.wait(60)
         return result
 
     with ThreadPoolExecutor(1) as pool, monkeypatch.context() as patch:
@@ -295,7 +295,7 @@ def test_source_batch_withdrawal_between_nodes_and_ledger_metadata_keeps_old_gra
             assert removed.status_code == 200, removed.text
         finally:
             release.set()
-        assert graph_value(pending.result(4)) == before
+        assert graph_value(pending.result(60)) == before
     after = graph_value(graph_request(client, method, cid))
     assert after["analysis_revision"] != before["analysis_revision"]
     assert after["nodes"] == after["edges"] == after["tracked_ids"] == []

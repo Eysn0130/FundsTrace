@@ -51,7 +51,8 @@ def test_a_repeated_record_of_the_anchor_itself_never_competes(client, make_case
     for flow in got[1:]:
         db.x("insert into same_side_folds(case_id,flow_id,kept_id) values (?,?,?)", [cid, flow["id"], got[1]["id"]])
     assert _competing(cid, got[2]) & _ids(got) == _ids(got[:1])
-    assert _competing(cid, got[0]) & _ids(got) == _ids(got[1:])
+    # Its two rows are one payment, which competes once.
+    assert _competing(cid, got[0]) & _ids(got) == _ids(got[1:2])
 
 
 @pytest.mark.parametrize("written", [A, f"{A[:4]}-{A[4:8]}-{A[8:12]}-{A[12:]}"], ids=["one spelling", "two spellings"])
@@ -86,3 +87,22 @@ def test_a_pair_that_becomes_part_of_a_group_is_decided_again(client, make_case)
         finally:
             tracing.unwatch()
     assert dot() == "order_unknown"
+
+
+@pytest.mark.parametrize("rule,shared", [("120s", True), ("mutual_group", False)])
+def test_an_answer_is_shared_only_by_records_known_to_be_one_payment(client, make_case, rule, shared):
+    from app.services import tracing
+    cid, paid, got = _case(client, make_case, ("10:00:11", "10:00:31", "10:00:51"))
+    _fold(cid, paid, got, rule)
+    [spent] = db.q_raw("select id from flows where case_id=? and payee_account=?", [cid, D])
+    one, other = paid[0]["id"], got[0]["id"]
+    read = lambda: {key[0]: (value["state"], value["chosen"]) for key, value in tracing._judgments(cid, [one, other]).items()}
+    tracing._judge(cid, one, "target", [spent["id"]])
+    assert read() == {one: ("active", [spent["id"]]), **({other: ("active", [spent["id"]])} if shared else {})}
+    # The second answer, that no record shows it, takes the place of the first only where both are one payment.
+    tracing._judge(cid, other, "target", [other])
+    assert read() == {one: ("active", [one] if shared else [spent["id"]]), other: ("active", [other])}
+    # Answered apart, known as one payment only later: neither speaks for the other.
+    if not shared:
+        _fold(cid, paid, got, "120s")
+        assert {state for state, _ in read().values()} == {"dormant"}

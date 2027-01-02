@@ -302,7 +302,8 @@ def test_real_biff28_public_profile_and_portable_precision(client, make_case, mo
     package = client.get(f"/api/cases/{cid}/export")
     with zipfile.ZipFile(io.BytesIO(package.content)) as packed:
         meta = json.loads(packed.read("meta.json"))
-        assert layered(meta) == 6 and "readings" in meta["layers"] and meta["source_files"] == "not_included"
+        # The payment at 10:00:00 may be the print to the minute of one written with a fraction: that question is packed too.
+        assert layered(meta) == (9 if accepted == 6 else 6) and "readings" in meta["layers"] and meta["source_files"] == "not_included"
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
     assert restored.status_code == 200, restored.text
     assert flows(client, restored.json()["case_id"])["funds"] == page["funds"]
@@ -352,3 +353,17 @@ def test_a_table_beside_a_closed_member_in_its_file_excludes_none_of_its_accepte
     view = preview(client, cid, [("tables.csv", both.encode()), ("readme.txt", b"Synthetic attachment")], scope_bank=None)
     assert complete(client, cid, view)["stage"] == "done"
     assert flows(client, cid)["funds"]["observation_count"] == 3
+
+
+def test_a_closed_member_states_no_reading_its_adapter_did_not_follow(client, make_case):
+    # The adapter books by the row's own cells: a reading of the whole ledger must not stand beside it as its reason.
+    rows = [transaction(**{"交易时间": f"2026-01-01 10:0{n}:00", "交易金额": amount, "交易余额": "", "收付标志": "出",
+                           "交易流水号": f"SYN-{n}"}) for n, amount in enumerate(("10.00", "5.00", "-10.00"))]
+    cid = make_case("Synthetic closed member and a minus")
+    view, _ = upload(client, cid, "table-directory", rows)
+    assert complete(client, cid, view)["stage"] == "done"
+    records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
+    minus = next(record for record in records if record["source_row"] == 4)
+    assert minus["disposition"] == "unresolved"
+    assert minus["details"].get("possible_reversal_pair") is None
+    assert minus["details"]["direction_basis"] == "explicit_direction"

@@ -7,6 +7,7 @@ import test from 'node:test';
 // The real same-side dot and 同侧 column code from static/app.js, with
 // synthetic graph data and pair pages. No server, browser or business data.
 const app = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
+const money = readFileSync(new URL('../static/money.js', import.meta.url), 'utf8');
 const slice = (from, to) => {
   const start = app.indexOf(from), end = app.indexOf(to, start);
   assert.ok(start >= 0 && end > start, `${from} not found`);
@@ -18,11 +19,13 @@ const code = slice('function fmtLocalStamp(', 'function toast(') + slice('functi
 
 function harness() {
   const escape = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const context = vm.createContext({
+  const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
     edgeKey: m => m.source + '=>' + m.target, esc: escape, fmtCount: value => String(value),
-    moneyHtml: (value, currency) => escape(`${currency} ${value}`),
-    moneyLabel: (value, currency) => `${currency} ${value}`,
+    moneyHtml: (value, currency) => escape(context.FundsMoney.currency(value, currency)),
+    moneyLabel: (value, currency) => context.FundsMoney.currency(value, currency),
   });
+  // Amounts as the page writes them.
+  vm.runInContext(money, context, { filename: 'money.js' });
   vm.runInContext(code, context);
   return context;
 }
@@ -189,7 +192,7 @@ test('a pair whose amounts differ says which amount counts once judged one payme
     pair_page: { total: items.length, offset: 0, limit: 20, items } }] } });
   const open = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: row('2', '90.00'), relation: 'related',
     judged: null, kept: 'right', amount_difference: '10.00' }]));
-  assert.match(open, /两条金额不同，相差 CNY 10\.00；认定同一笔时计“二”的 CNY 90\.00（按原行稳定顺序保留），另一条不计/);
+  assert.match(open, /两条金额不同，相差 ¥10\.00；认定同一笔时计“二”的 ¥90\.00（按原行稳定顺序保留），另一条不计/);
   assert.match(open, /未认定的记录暂分别计/);
   assert.match(open, /同一账本、同对手的 2 条记录/, 'a related pair is not one of equal amounts');
   assert.doesNotMatch(open, /同时同额/);
@@ -200,4 +203,14 @@ test('a pair whose amounts differ says which amount counts once judged one payme
     judged: null, kept: null, amount_difference: null }]));
   assert.doesNotMatch(equal, /sg-pair-amounts/, 'equal amounts: no line');
   assert.match(equal, /同一账本、同时同额同对手的 2 条记录/);
+  const whole = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: row('2', '100.00'), relation: 'possible',
+    judged: null, kept: null, amount_difference: null, covers_rows: 253, covers_accounts: ['6000990000000001', '6000990000000002'] }]));
+  assert.match(whole, /6000990000000001、6000990000000002 在同一张表里逐行相同，认定或撤回都用于这 253 行/, 'one answer says how much it decides');
+  const files = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: row('2', '100.00'), relation: 'unproved',
+    judged: null, kept: null, amount_difference: null, covers_rows: 40, covers_accounts: null, covers_amounts: { CNY: '4000.00' } }]));
+  assert.match(files, /两份文件写的编号种类或对方不同，其余逐行对应，认定或撤回都用于这 40 行，共 CNY 4000\.00/);
+  assert.doesNotMatch(equal, /相差 1 天/);
+  const booked = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: { ...row('2', '100.00'), trade_time: '2026-03-05 09:10:11' },
+    relation: 'unproved', judged: null, kept: null, amount_difference: null }]));
+  assert.match(booked, /相差 1 天/, 'one file gives the day of the payment, the other the day it was booked');
 });

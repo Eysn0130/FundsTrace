@@ -25,9 +25,29 @@ FINAL_SECONDS = 180
 CONTEXT = 16384
 # The most one answer may take of it. A longer window is for evidence, not for a longer answer.
 ANSWER_LIMIT = 7680
+# Kept free of the window for the final answer of a review with lent tools: a result that would leave less is
+# not delivered, and the tools are withdrawn before the window fills (`official_review_gateway`). A final answer
+# names its records and each excluded rival; 256 tokens, the allowance of a short answer, can cut it off.
+FINAL_ANSWER_TOKENS = 1024
+# How often one review may be answered that a call's arguments break the tool's rules: in a row (the model
+# correcting one call), and in all. One more ends the review as a bad answer.
+CORRECTIONS_IN_A_ROW = 2
+CORRECTIONS = 4
+# How often one review may be told that a call could not be answered: an optional tool that cannot answer now,
+# or a failed call of any other tool. One more ends the review.
+UNAVAILABLE_ANSWERS = 3
+# The same call asked again this often shows the model has nothing new to ask: the tools are withdrawn and it
+# answers. (Seen on the review model: told once, it asked the same call four more times, a turn each.)
+REPEATS = 2
 # The most reasoning one turn may be granted. The review's text and answer keep the window they have
 # without reasoning; the reasoning comes on top, inside the 32768 the review server is started with.
 REASONING_LIMIT = 16384
+# Reasoning that came this close to its allowance counts as cut off: the model server ends the reasoning at the
+# allowance and the count of its text can fall a few tokens short of it (the marks that open and close it).
+# Measured on b12548 with the review model at allowances of 64 to 4096: the count was the allowance minus 1 every
+# time, on invented questions. Text read back and counted again can come out shorter than what was generated, so
+# the margin is to be measured on case-like text before any allowance is shipped (`decisions.review`).
+REASONING_MARGIN = 16
 DIRECTION_REPEAT_PENALTY = 1.015
 CHAT = "openai-completions"
 RESPONSES = "openai-responses"
@@ -123,6 +143,10 @@ class MixedSubmission(TerminalFailure):
     """A complete stream attempted a final call with text. Neither part is a proposal."""
 
 
+class TextBesideCall(TerminalFailure):
+    """A complete stream wrote text and then called one evidence tool. The text is not a proposal."""
+
+
 def proposal(text):
     text = text.strip()
     fence = _FENCE.fullmatch(text)
@@ -160,6 +184,12 @@ class ReviewTool:
     # The arguments that are open texts. Each is `{"type": "string", "minLength": 1, "maxLength": N}` in the
     # schema, and only its digest and length are recorded. Every other argument is recorded as given.
     texts: tuple = ()
+    # The most characters a result of this tool has (its domain's own limit), or None when it names none: how
+    # much room the next call may need.
+    limit: int | None = None
+    # A tool the review can do without (a lookup that only locates: the case database, the Wiki). When it cannot
+    # answer, the model is told so in one line and the review goes on; any other tool's failure ends the review.
+    optional: bool = False
 
 
 # The one tool by which a review with lent tools hands in its final answer. Its call is the answer: the gate
@@ -423,7 +453,7 @@ def _witness_call(name, call_id, arguments, item_id=None):
     if (name.startswith(_PRODUCT_PREFIX) and _PRODUCT_NAME.fullmatch(name[len(_PRODUCT_PREFIX):])
             and name[len(_PRODUCT_PREFIX):] != TOOL):
         return WitnessCall(call_id, None, item_id, name=name, target=args)
-    raise TerminalFailure("native_stream_rejected")
+    raise TerminalFailure("native_stream_rejected", "Tool name outside the review's own")
 
 
 def _parameters(pages):
@@ -611,9 +641,12 @@ def without_reasoning(raw):
 
 
 def split_reasoning(raw):
-    """The stream without its private deltas (`without_reasoning`), and how many deltas carried reasoning.
-    The count is all that is kept of them: the model server streams about one token a delta."""
-    frames, private = [], 0
+    """The stream without its private deltas (`without_reasoning`), how many deltas carried reasoning, and
+    their text. The count is all the receipt keeps of them. The text never reaches the host, a later turn or
+    the receipt: the gate has the model server count its tokens, to see whether the reasoning used its whole
+    allowance (a delta may hold more than one token), and hands it to a tester's trace where one is on
+    (`decisions.review_trace`)."""
+    frames, private, text = [], 0, []
     for line in raw.splitlines():
         # llama-server sends an empty SSE comment while a long turn runs.
         # It carries no response, tool argument, model identity or completion.
@@ -629,9 +662,28 @@ def split_reasoning(raw):
                 if reasoning is not None and type(reasoning) is not str:
                     raise ValueError("Invalid reasoning delta")
                 private += bool(reasoning)
+                text.append(reasoning or "")
             data = _json(frame).encode()
         frames.append(b"data: " + data + b"\n\n")
-    return b"".join(frames), private
+    return b"".join(frames), private, "".join(text)
+
+
+def without_text(raw):
+    """(stream, text): a complete stream that wrote text beside one tool call (`TextBesideCall`), without that text,
+    and the text. The call, its frames and the finish reason stay as they came; `terminal` reads the result again
+    under every rule."""
+    frames, text = [], []
+    for line in raw.splitlines():
+        if not line.strip() or line == b":":
+            continue
+        data = line[5:].strip()
+        if data != b"[DONE]":
+            frame = decode(data)
+            for choice in frame["choices"]:
+                text.append(choice["delta"].pop("content", None) or "")
+            data = _json(frame).encode()
+        frames.append(b"data: " + data + b"\n\n")
+    return b"".join(frames), "".join(text)
 
 
 def _chat_terminal(raw):
@@ -717,8 +769,9 @@ def _chat_terminal(raw):
                 # Retain strict framing, ID and single-call validation. Never
                 # return the arguments or the text to the caller as an answer.
                 _witness_call("".join(names), call_id, "".join(arguments))
-                raise MixedSubmission("native_stream_rejected")
-            raise TerminalFailure("native_stream_rejected")
+                raise MixedSubmission("native_stream_rejected", "Text beside the final answer's call")
+            _witness_call("".join(names), call_id, "".join(arguments))
+            raise TextBesideCall("native_stream_rejected", "Text beside a tool call")
         return _witness_call("".join(names), call_id, "".join(arguments))
     raise ValueError("Unexpected chat terminal state")
 

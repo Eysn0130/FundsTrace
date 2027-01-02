@@ -6,9 +6,9 @@ import json
 import re
 import unicodedata
 
-from . import posting_proposal, retained_directions as original, sheet_statements
+from . import posting_proposal, retained_directions as original, reversal_spelling, sheet_statements
 from . import table_import as table
-from . import table_status
+from . import table_status, table_unseen_headings
 
 # The reading of posting statements, pinned with the reread generation
 # (services.upgrade_reread.readings_digest). 2: the parties write a
@@ -152,7 +152,7 @@ def _predicate(text):
 
 def _assertion(text, event):
     before, after = text[:event.start()].strip(), text[event.end():].strip()
-    dependent = _AFTER_SERVICE.match(after)
+    dependent = _AFTER_SERVICE.match(reversal_spelling.read(after))
     if dependent:
         remainder = after[dependent.end():].strip()
         if ((not remainder and _ACTIVE.fullmatch(before))
@@ -225,7 +225,7 @@ def _claims(value, row, *, statement_field=True, mention=True, failure_word=True
         # different transaction was mentioned first or quoted in the cell.
         adverse = (_EFFECT_MARKER.search(sentence) or _NEGATIVE.search(sentence) or _UNCERTAIN.search(sentence)
                    or events and any(e["scope"] not in _OTHER | _PRIOR for e in events)
-                   and _SUBJECT_OUTCOME.search(sentence))
+                   and _SUBJECT_OUTCOME.search(reversal_spelling.read(sentence)))
         # The word 失败 alone is a status literal. Inside a summary or remark it
         # needs a named row or table to be a statement about a posting.
         failed = table.source_transaction_status.explicitly_failed(sentence) or _UNSUCCESSFUL.search(sentence)
@@ -289,6 +289,54 @@ def _prior_witnesses(ledger, claims, records):
     return best, domain
 
 
+def _disputed_reports(section, headings, row, legends, key):
+    """Leave contradictory outcomes to the balance check, preserving independent posting objections."""
+    # A local dictionary can name a transaction result even when its
+    # heading alone is opaque. Use only the columns the row reader bound.
+    fields = section.outcomes
+    if isinstance(legends, table_unseen_headings.PostingLegends):
+        fields = fields.union(legends.outcomes.get(key, ()))
+    reported = [i for i in fields if i < len(row) and i < len(headings)
+                and section.names[i] != sheet_statements.EFFECT_STATEMENT]
+    if len(reported) < 2:
+        return ()
+    others = {i: (headings[i], raw, table_status.outcome_heading(headings[i])) for i in reported
+              if i not in section.success_flags and isinstance(raw := table._raw(row[i]), str)}
+    # A flag can contradict a transaction outcome, never a different question
+    # or a separate statement about whether this row is evidence of posting.
+    answers = {}
+    for i in section.success_flags:
+        text = table._text(row[i])
+        if not text:
+            continue
+        defined = legends.flag_meaning(key, i, text) if isinstance(legends, table_unseen_headings.PostingLegends) else None
+        if defined is not None:
+            answers[i] = ("交易状态", defined, "state")
+        elif meaning := table_status.reported_heading(table._text(headings[i]), text):
+            answers[i] = (meaning, text, "state")
+    if isinstance(legends, table_unseen_headings.PostingLegends):
+        for i in reported:
+            if i in section.success_flags:
+                continue
+            meaning = legends.outcome_meaning(table, key, i, table._text(row[i]))
+            if meaning:
+                answers[i] = ("交易状态", meaning, "state")
+    if not answers:
+        # With no named answer, keep the established check, also on replay.
+        return others if len(others) > 1 and table_status.status(others.values()) == "conflicting" else ()
+    for i, (name, raw, kind) in others.items():
+        if i in answers:
+            continue
+        if kind or i in section.statuses:
+            answers[i] = others[i]
+        elif meaning := table_status.reported_heading(name, raw):
+            answers[i] = (meaning, raw, "state")
+    if len(answers) > 1 and table_status.status(answers.values()) == "conflicting":
+        # Only a failure in the contradiction could otherwise veto the row.
+        return {i for i, cell in answers.items() if table_status.status([cell]) == "not_happened"}
+    return ()
+
+
 class PostingEvidence:
     """Read original cells as the member reader consumes them, before staging.
 
@@ -305,6 +353,8 @@ class PostingEvidence:
         self.sections = {}
         self.claims = defaultdict(list)
         self.success = set()
+        # Lines that only say which code means a success and which a failure report on no payment: {cell: what else it says}.
+        self.legends = {}
 
     def observe(self, path, header_row, headings, row, number, *, is_header=False, bound_columns=(),
                 line=None, typed=()):
@@ -323,11 +373,8 @@ class PostingEvidence:
         # (sheet_statements). In any other row the outcome columns report on
         # the transaction, and no other cell states anything of its posting.
         entry = not self.notes and header_row is not None and not is_header
-        # One column that writes a success and one a failure hold nothing by themselves: the balances tell (table_status.status).
-        reported = [i for i in section.outcomes if i < len(row) and section.names[i] != sheet_statements.EFFECT_STATEMENT]
-        told_twice = entry and aligned and line == sheet_statements.PAYMENT and len(reported) > 1 and table_status.status(
-            [(headings[i], raw, table_status.outcome_heading(headings[i])) for i in reported
-             if isinstance(raw := table._raw(row[i]), str)]) == "conflicting"
+        disputed = (_disputed_reports(section, headings, row, self.legends, key)
+                    if entry and aligned and line == sheet_statements.PAYMENT else ())
         for i,cell in enumerate(row):
             if entry and i not in section.outcomes and not section.speaks(i, line, typed, cell):
                 continue
@@ -337,6 +384,8 @@ class PostingEvidence:
                 continue
             raw=table._raw(cell)
             if not isinstance(raw,str) or not raw.strip():
+                continue
+            if line != sheet_statements.PAYMENT and not (raw := self.legends.get(raw, raw)).strip():
                 continue
             nominated = i in notes or i in statuses
             # Nomination governs uncertain prose. A complete original
@@ -356,7 +405,7 @@ class PostingEvidence:
             # names a bank, this row or this table withholds nothing.
             # 未失败 and 撤销失败 in an outcome cell record no failure of the transaction.
             own = entry and i in section.outcomes
-            if told_twice and i in reported and not section.speaks(i, line, typed, cell):
+            if i in disputed and not section.speaks(i, line, typed, cell):
                 continue
             if (own and line == sheet_statements.PAYMENT and table_status.moved_after_failure(raw)
                     and section.names[i] not in {sheet_statements.EFFECT_STATEMENT, *table._ALIASES["feedback_reason"]}):

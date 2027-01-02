@@ -18,6 +18,9 @@ export function readingText(article){
   return groups
 }
 
+// The physical page of a passage. A page can have several: its text, its form fields and its notes.
+export const pageOf=block=>Number(/^第 (\d+) 页/.exec(block.where)?.[1]||1)
+
 export function matchRanges(groups,query){
   const term=query.trim()
   if(!term)return []

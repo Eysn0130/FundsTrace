@@ -22,6 +22,11 @@ def transaction(own, **changes):
     return row
 
 
+def event_number(name):
+    """A reference made of a test's own word: a word alone names no event."""
+    return f"{name}1" if name and not any(map(str.isdigit, name)) else name
+
+
 def csv_rows(rows):
     output = io.StringIO(newline="")
     writer = csv.DictWriter(output, fieldnames=list(rows[0]))
@@ -30,7 +35,7 @@ def csv_rows(rows):
     return output.getvalue().encode("utf-8-sig")
 
 
-def test_scoped_opposite_ledger_event_replay_conflict_withdrawal_and_package(client, database, make_case):
+def test_scoped_opposite_ledger_event_replay_conflict_withdrawal_and_package(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic event evidence")
     inputs = [("sender.csv", csv_rows([transaction("SYN-A")])),
               ("recipient.csv", csv_rows([transaction("SYN-B", **{"记账顺序号": "2"})]))]
@@ -55,6 +60,9 @@ def test_scoped_opposite_ledger_event_replay_conflict_withdrawal_and_package(cli
     with database.read_snapshot():
         repeated = event_resolution.ledger_metadata(cid, [row["id"] for row in original])
     assert repeated.keys() == metadata.keys() == {str(row["id"]) for row in original}
+    with monkeypatch.context() as paged:
+        paged.setattr(event_resolution, "LINK_PAGE", 1)
+        assert event_resolution.ledger_metadata(cid, [str(row["id"]) for row in reversed(original)]) == repeated
     for key, declaration in repeated.items():
         assert declaration["posting_order"] == metadata[key]["posting_order"]
         assert len(declaration["source_ids"]) == 2
@@ -119,7 +127,8 @@ def test_old_parser_does_not_reinterpret_new_columns_and_new_parser_retains_decl
 
 def test_legacy_evidence_reimport_adds_declaration_without_rewriting_ledger(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic parser-version upgrade")
-    inputs = [("ledgers.csv", csv_rows([transaction("SYN-A"), transaction("SYN-B")]))]
+    # A word without a digit is no number (ruling of 2026-12-25), so each row states one that is.
+    inputs = [("ledgers.csv", csv_rows([transaction("SYN-A", **{"交易流水号": "SYN-LOCAL-A1"}), transaction("SYN-B", **{"交易流水号": "SYN-LOCAL-B1"})]))]
     with monkeypatch.context() as previous:
         previous.setattr(table_archive, "evidence_profile", lambda _: table_archive.LEGACY_EVIDENCE_PROFILE)
         accepted(client, cid, inputs, scope_bank=None)
@@ -191,3 +200,49 @@ def test_package_rejects_unversioned_or_invalid_event_authority(client, database
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
     assert restored.status_code == 400
     assert database.q_raw("select count(*) n from cases")[0]["n"] == before
+
+
+@pytest.mark.parametrize("word", ["无", "网银转账", "0000"])
+def test_a_word_in_the_event_reference_names_no_event(client, database, make_case, monkeypatch, word):
+    """Two opposite rows of one amount and time that both write it stay two records of no event, as with an empty cell.
+    A case that an earlier version read otherwise is read again when it opens."""
+    def inputs(reference):
+        return [(name, csv_rows([transaction(own, **{"跨账簿事件参考号": reference, "记账顺序号": order})]))
+                for name, own, order in (("sender.csv", "SYN-A", "1"), ("recipient.csv", "SYN-B", "2"))]
+
+    def state(cid):
+        summary = event_resolution.summary(cid)
+        return (summary["confirmed_events"] if summary else 0, database.q_raw(
+            "select status,reason from event_members where case_id=?", [cid]))
+    fresh, earlier = make_case("Synthetic word reference"), make_case("Synthetic word reference read earlier")
+    accepted(client, fresh, inputs(word), scope_bank=None)
+    assert state(fresh) == (0, [])
+    with monkeypatch.context() as before:
+        before.setattr(event_resolution, "_names_event", lambda evidence: True)
+        accepted(client, earlier, inputs(word), scope_bank=None)
+    assert state(earlier)[0] == 1
+    event_resolution.ensure_bank_projection()
+    assert state(earlier) == (0, [])
+    kept = database.q_raw("select details_json from import_records where case_id=?", [earlier])
+    assert sum(word in row["details_json"] for row in kept) == 2
+    assert not event_resolution.declared_references(earlier, [row["id"] for row in database.q_raw(
+        "select id from flows where case_id=?", [earlier])])
+    rebuilt = []
+    monkeypatch.setattr(event_resolution, "rebuild", lambda case_id, **_: rebuilt.append(case_id))
+    event_resolution.ensure_bank_projection()
+    assert rebuilt == []
+
+
+@pytest.mark.parametrize("zipped", [False, True], ids=["files", "zip"])
+def test_rows_with_a_word_as_event_reference_read_as_with_an_empty_cell(client, make_case, zipped):
+    """A cell without a digit is no number (ruling of 2026-12-25): the rows are read as with an empty cell."""
+    found = []
+    for reference in ("网银转账", ""):
+        cid = make_case(f"Synthetic event word {zipped} {reference!r}")
+        # The last file prints the sender's ledger again.
+        accepted(client, cid, [(name, csv_rows([transaction(own, **{"跨账簿事件参考号": reference})] * times)) for name, own, times in (
+            ("sender.csv", "SYN-A", 2), ("recipient.csv", "SYN-B", 1), ("again.csv", "SYN-A", 1))], scope_bank=None, zipped=zipped)
+        assert event_resolution.summary(cid) is None or event_resolution.summary(cid)["confirmed_events"] == 0
+        stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+        found.append((stats["flows"], stats["amount_totals"]))
+    assert found[0] == found[1]

@@ -244,6 +244,21 @@ test('a retained embedded analysis document never replaces the host case prefere
   assert.equal(h.storage.get('fund_case'), 'host-case');
 });
 
+test('the analysis page reads what is open only while it is shown, and once when it is shown for the first time since', async () => {
+  const h = await linkedHarness(), split = () => h.requests.filter(item => item.path === '/api/v1/cases/1/stats').length;
+  let answer = () => ({ flows: 3, accounts: 2, analysis_revision: 'r2', certainty: { state: 'settled', confirmed: { cnt: 2 }, open: { cnt: 1 } } });
+  h.network(path => path.startsWith('/api/v1/') ? answer() : path === '/api/cases' ? cases : { flows: 3, accounts: 2, analysis_revision: 'r2' });
+  await h.bind('1', 1, { active: false }); const before = split();
+  for (const revision of [1, 2]) { await h.bind('1', 1, { active: false, revision }); await h.ready(); }
+  assert.equal(split(), before, 'not while the canvas is in front'); assert.equal(h.element('caseStats').textContent, '流水 3 笔 · 2 个账户');
+  await h.bind('1', 1, { revision: 2 }); await h.ready();
+  assert.equal(split(), before + 1); assert.match(h.element('caseStats').textContent, /已确认 2 笔 · 待认定 1 笔/);
+  await h.bind('1', 1, { revision: 2, active: false }); await h.bind('1', 1, { revision: 2 }); await h.ready(); assert.equal(split(), before + 1, 'the present state was read');
+  await h.bind('1', 1, { revision: 3 }); await h.ready(); assert.equal(split(), before + 2, 'a change while it is shown');
+  // Changed and shown in one message: the reading of the state before is not started.
+  await h.bind('1', 1, { revision: 4, active: false }); await h.ready(); await h.bind('1', 1, { revision: 5 }); await h.ready(); assert.equal(split(), before + 3);
+});
+
 test('analysis requests a parent-owned case and preserves its draft across home and case changes', async () => {
   const h = await linkedHarness(); await h.edit('subjects', 'SYN-CASE-A'); await h.edit('pSrc', '000-A');
   await h.bind('1', 1, { active: false }); await h.bind('1', 1, { active: true });
@@ -285,6 +300,35 @@ test('a failed host request from an earlier binding cannot write an error into t
   await h.bind('2', 2); await h.bind('1', 3);
   await h.receive({ type: 'result', requestId: old.requestId, ok: false, error: 'STALE-HOST-FAILURE' }); await selecting;
   assert.equal(h.element('caseSel').value, '1'); assert.doesNotMatch(h.element('analysisError').textContent, /STALE-HOST-FAILURE/);
+});
+
+test('a data revision speaks of an old result only when one is on the page', async () => {
+  const h = await linkedHarness(); await h.algorithms(['cycles']);
+  await h.bind('1', 1, { revision: 1 }); await h.ready();
+  assert.equal(h.element('resultScope').textContent, '');
+  h.network(path => path === '/api/analysis/run' ? result('HISTORICAL-RESULT') : { flows: 4, accounts: 3 });
+  await h.run('run()');
+  for (const revision of [2, 3]) {
+    await h.bind('1', 1, { revision }); await h.ready();
+    assert.match(h.element('resultScope').textContent, /原结果为历史快照/);
+  }
+});
+
+test('a run cut off by a data revision is said on the page, first run or repeated', async () => {
+  for (const repeated of [false, true]) {
+    const h = await linkedHarness(); await h.algorithms(['cycles']); const pending = deferred();
+    h.network(path => path === '/api/analysis/run' ? result('EARLIER-RESULT') : { flows: 4, accounts: 3 });
+    if (repeated) await h.run('run()');
+    h.network(path => path === '/api/analysis/run' ? pending.promise : { flows: 4, accounts: 3 });
+    const running = h.run('run()'); await flush();
+    assert.match(h.element('results').textContent, /正在分析/);
+    await h.bind('1', 1, { revision: 1 }); await h.ready();
+    pending.resolve(result('CUT-OFF-RESULT')); await running; await flush();
+    const page = h.element('results').textContent;
+    assert.match(page, /本次分析已中断/); assert.match(page, /请重新运行/);
+    assert.doesNotMatch(page, /正在分析|CUT-OFF-RESULT|EARLIER-RESULT/);
+    assert.equal(h.element('btnReport').disabled, true);
+  }
 });
 
 test('data revisions revoke completed-result actions without automatically rerunning analysis', async () => {

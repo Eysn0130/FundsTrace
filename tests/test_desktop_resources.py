@@ -9,6 +9,17 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from scripts import build_desktop_backend as builder
 
 
+def test_the_original_sheet_reuses_the_packaged_grid_and_file_controls():
+    icons = {"list", "x", "chevron-left", "chevron-right", "chevron-up", "chevron-down", "search",
+             "target", "external-open", "import-file-zip", "import-file-type-xls", "import-file-type-csv",
+             "import-file-type-tsv", "import-file-type-txt", "import-file-type-pdf", "import-file-type-generic"}
+    resources = set(builder.STATIC_NAMES)
+    assert {"app.js", "app-navigation.js", "table-workspace.js", "table-scroll.js", "original-table.js"} <= resources
+    for item in icons:
+        file = f"ui-icons/{item}.svg"
+        assert file in resources and (builder.ROOT / "static" / file).is_file()
+
+
 def test_dynamic_import_controls_are_in_the_packaged_icon_list():
     required = {"dots", "copy", "file-plus", "folder", "folder-plus", "hash", "external-open", "withdraw-batch",
                 "info-circle", "grip-vertical", "chevron-left", "chevron-right", "import-circle-alert", "import-circle-filled"}
