@@ -15,7 +15,7 @@ from test_decisions_review import runtime  # noqa: F401
 from test_investigation_protocol import Host
 import test_official_review_mcp as gate
 from test_official_review_submit import GOOD, SPEC
-from test_official_review_tools import GROUP, _schema, calls, hands_in
+from test_official_review_tools import GROUP, _review, _schema, calls, hands_in
 
 
 def _reply(body, *, mime="text/event-stream", length=None, status=200):
@@ -267,7 +267,7 @@ _TOKENS = wire.ANSWER_LIMIT  # What a turn of this short conversation may write.
 _LIMIT = _TOKENS * 512
 
 
-def _packed(pieces, *, call=False):
+def _packed(pieces, *, call=False, thought=()):
     """The stream as llama-server packs it: one chunk for each token, each with the whole envelope."""
     def chunk(delta, finish=None):
         return json.dumps({"choices": [{"finish_reason": finish, "index": 0, "delta": delta}], "created": 1767312000,
@@ -278,7 +278,7 @@ def _packed(pieces, *, call=False):
     if call:
         head["tool_calls"] = [{"index": 0, "id": "S" * 32, "type": "function",
                                "function": {"name": "mcp__fundstrace__submit_verdict", "arguments": ""}}]
-    return gate._stream(chunk(head), *[chunk({"tool_calls": [{"index": 0, "function": {"arguments": piece}}]} if call
+    return gate._stream(chunk(head), *[chunk({"reasoning_content": piece}) for piece in thought], *[chunk({"tool_calls": [{"index": 0, "function": {"arguments": piece}}]} if call
                                              else {"content": piece}) for piece in pieces],
                         chunk({}, "tool_calls" if call else "stop"),
                         {**gate._USAGE, "id": "chatcmpl-" + "S" * 32}, "[DONE]")
@@ -299,6 +299,20 @@ def test_a_reply_within_its_tokens_is_read_whole_without_reasoning(call):
     sent = seen[1 if call else 2]
     assert sent["max_tokens"] == _TOKENS and ("tools" in sent) is call and "reasoning_budget_tokens" not in sent
     assert (provider.last_review_stage, result.reason, result.answer) == ("terminal_matched", None, "R1")
+
+
+def test_a_reasoning_turn_that_fills_its_allowance_is_read_whole():
+    # Every token of the reasoning and of the answer in a chunk of its own, as many as the request allows.
+    allowance, tokens = 2048, models._PREDICT  # What a review without tools may write.
+    thought = ["思"] * allowance
+    answer = ["{", *[" "] * (tokens - 2), json.dumps(gate.ANSWER, ensure_ascii=False)[1:]]
+    reply = _packed(answer, thought=thought)
+    assert models._MAX_BYTES < (tokens + allowance) * 200 < len(reply) < (tokens + allowance) * 512
+    found, provider, seen = _review([_chunked(reply)], (), window=16384, reasoning=wire.Reasoning(0, allowance))
+    assert seen[0]["max_tokens"] == tokens + allowance and seen[0]["reasoning_budget_tokens"] == allowance
+    assert found == gate.ANSWER and provider.last_review_stage == "terminal_matched"
+    [turn] = provider.official_review_receipt["native_turns"]
+    assert turn["reasoning_deltas"] == allowance and "思" not in repr(provider.official_review_receipt)
 
 
 def test_a_reply_that_goes_on_past_its_tokens_is_cut_before_it_ends():

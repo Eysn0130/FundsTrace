@@ -1,14 +1,18 @@
 """A cell that is one whole business word is written by the review's tools alone. Every value is made up."""
 from hashlib import sha256
+import json
 import unicodedata
 
 import pytest
 
+from app import db
 from app.services import case_database_review
-from app.services.decisions import (evidence_dossier, evidence_import, evidence_pair, evidence_trace, import_columns,
-                                    shown_text)
+from app.services.decisions import (evidence, evidence_dossier, evidence_import, evidence_pair, evidence_trace, import_columns,
+                                    import_queue, shown_text)
 from app.services.decisions.import_columns import Column
+from test_automatic_table_import import preview
 from test_decisions_evidence_dossier import NEW, _row
+from test_decisions_evidence_import import _binding
 from test_decisions_evidence_pair import _T, _rec
 
 MARK = shown_text.MARK
@@ -127,6 +131,30 @@ def test_a_shown_word_counts_as_no_original_read():
         (*cell[:2], "转账", cell[3]) if cell[0] == 7 else cell for cell in left.cells)))
     assert '"退款"' in alike.text and '"转账"' in alike.text and "原样相同本方账号" in alike.text.split("；", 1)[1]
     assert not evidence_trace._told("退款", ("counter_name",))
+
+
+def test_the_cells_read_back_from_the_original_write_the_word_and_count_it_as_no_reading(client, make_case):
+    case = make_case()
+    view = preview(client, case, ("交易时间,交易金额,标记,账号,摘要\n" + "".join(
+        f"2026-01-01 10:0{index}:00,{index}.00,{flag},SYN-A,{text}\n" for index, (flag, text) in enumerate(
+            (("J", "退款"), ("D", "货款"), ("J", "退款 合成甲"), ("D", " 退款 "), ("J", "退款。")), 1))).encode())
+    target = _binding(view)
+    [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
+    [entry] = json.loads(stored["request_json"])["_ready_evidence_v1"]["layout_members"]
+    options = dict(check=lambda binding: None, entry=entry, sample_rows=(2, 3, 4))
+    cell = import_queue._column_tool(target, {3, 5}, asked=3, **options)
+    found = cell.run(target, {"column": 5, "row": 5})
+    assert found.text == '参照 R1C5表头="摘要" 样值 R5C5="退款"'
+    # The heading alone is read, as beside a hidden cell.
+    assert type(found) is evidence.Finding and found.numbers == {"sample_rows": 1, "present_cells": 1}
+    other = cell.run(target, {"column": 5, "row": 6})
+    assert other.text.endswith(f"R6C5={MARK}") and (type(other), other.numbers) == (type(found), found.numbers)
+    samples = import_queue._column_tool(target, {5}, omitted=True, asked=3, **options).run(target, {"column": 5})
+    assert samples.text == f'参照 R1C5表头="摘要" 样值 R2C5="退款" R3C5={MARK} R4C5={MARK}'
+    assert type(samples) is evidence.Finding and samples.numbers["present_cells"] == 1
+    # The asked column is quoted as data, as before.
+    own = import_queue._column_tool(target, {5}, asked=5, **options).run(target, {"column": 5, "row": 5})
+    assert own.text.endswith('R5C5=" 退款 "') and isinstance(own, evidence.OriginalCells)
 
 
 def test_the_first_models_read_the_same_material_as_before():

@@ -712,7 +712,8 @@ _NO_SAMPLES = "本题没有附样值，可用工具查看各列的原格。身�
 
 def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False, asked=None):
     """Return omitted first-packet samples or one selected ledger cell of an open column. `asked` is the column
-    the question is about: only its cells are text the question needs (`import_columns.column_line`)."""
+    the question is about: only its cells are text the question needs (`import_columns.column_line`). Another
+    column's cell that is one whole business word is written as that word and is still no original content read."""
     from .. import import_ready_evidence, imports
     from . import evidence, evidence_import
 
@@ -756,7 +757,7 @@ def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False, a
         if not item or _private_identity(item.heading) and item.column != asked or tuple(physical_rows) != rows:
             raise evidence.Unavailable("stale")
         check(binding)
-        text = import_columns.column_line(item, "参照", header, rows, asked=asked)
+        text = import_columns.column_line(item, "参照", header, rows, asked=asked, words=asked is not None)
         if len(text) > import_columns.MAX_MATERIAL_CHARS:
             raise evidence.Unavailable("outside_limits")
         places = tuple((member, row, column) for row in (header, *rows))

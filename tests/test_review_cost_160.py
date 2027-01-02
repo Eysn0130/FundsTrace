@@ -239,6 +239,8 @@ def test_replay(monkeypatch, mixed):
     assert proof["tools_executed"] == proof["tools_forwarded"] == len(replay.runs)
     assert proof["mcp_versions"] == mcp.LANDING and replay.events.count("verify") == 1
     assert decision.counts["review_cited"] == int(mixed)
+    if mixed:
+        assert decision.counts["review_basis_added"] == 1
     assert replay.events.count("grant") == (121 if mixed else 125)
     assert replay.events.count("delivery") == (102 if mixed else 106)
     first, second = replay.bodies("/v1/systemone")

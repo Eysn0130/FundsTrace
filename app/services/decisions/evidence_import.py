@@ -184,18 +184,13 @@ def _show(text):
     return json.dumps(text[:_VALUE_CHARS], ensure_ascii=False) + f"…共{len(text)}字"
 
 
-def _spelled():
-    """The wording of every use an import question can offer, which no shown business word may write."""
-    from . import import_columns
-
-    return tuple(import_columns.COLUMN_TARGETS.values())
-
-
 def _seen(region, column, text, asked):
     """One written cell as a review's tool writes it: as `_read_as`, and a cell of another column that is one
     whole business word as that word. Such a cell is not told (`_told`)."""
+    from . import import_columns
+
     seen = _read_as(region, column, text, asked)
-    word = shown_text.business(text, seen, _spelled())
+    word = shown_text.business(text, seen, import_columns.spelled())
     return seen if word == seen else _show(word)
 
 
@@ -1122,7 +1117,7 @@ class RegionRows:
                 known[text] = (shown_text.kept(text)[0] if asked else shown_text.business(text, shown_text.shown(
                     text, words=import_columns._FIXED_WORDS, word_chars=import_columns._READ_AS.get(decided, 0),
                     reads=(lambda value: import_options.reads(decided, value))
-                    if decided in import_columns._READ_AS else None), _spelled()))
+                    if decided in import_columns._READ_AS else None), import_columns.spelled()))
             return known[text]
 
         return tuple(map(seen, cells))

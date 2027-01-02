@@ -94,7 +94,8 @@ _TOKENS_PER_CHARACTER = .5
 # (a correction, a repeat, an unavailable tool), each of which must still fit after it.
 _LINE_UNITS = 96
 # Bytes of a streamed reply for each token its request allows. The model server sends every token in a chunk of its
-# own, and each repeats the envelope (id, model, build, finish reason): 200 to 300 bytes around a few of text.
+# own, and each repeats the envelope (id, model, build, finish reason): 200 to 300 bytes around a few of text. An
+# average over the whole turn, worked out from the form in which llama-server writes its chunks, not measured.
 _BYTES_PER_TOKEN = 512
 # A tool's own failure that may pass by itself: tried again after these pauses (seconds) before it counts. An
 # original that does not parse, or a case too large for the memory it may take, fails the same way again and
