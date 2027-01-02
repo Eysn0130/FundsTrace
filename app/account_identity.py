@@ -615,7 +615,9 @@ def _fuller(one, other):
 
 def _pair_up(only, slot, alike):
     """Take the legs of either side of ``only`` that are ``alike``, one to one, out of both: the pairs.
-    ``slot`` is what two such legs have in common."""
+    ``slot`` is what two such legs have in common. In the order of time: of prints a day apart each has the nearest, whichever was imported first."""
+    for side in only:
+        side.sort(key=lambda leg: leg.clock[1])
     waiting, gone, rest, pairs = {}, set(), [], []
     for index, leg in enumerate(only[1]):
         waiting.setdefault(slot(leg), []).append(index)

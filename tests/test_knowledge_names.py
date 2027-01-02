@@ -35,6 +35,17 @@ def test_a_cut_name_is_held_on_every_page_that_uses_it(tmp_path):
     assert "林合" not in kept.replace("林合成", "")
 
 
+def test_a_link_in_words_of_the_original_leaves_the_sentence_as_it_is(tmp_path):
+    shown = project(tmp_path, [RECEIPT, "出借人：林合成，联系电话未提供。"], [
+        ("林合", "entity", "林合交来借款。", [1]), ("林合成", "entity", "林合成是出借人。", [2]),
+        ("收据", "concept", "今收到[[entity/林合|林合]]成交来借款人民币 120,000.00 元。", [1, 2])])
+    first, _, receipt = shown["pages"]
+    assert first["pending"] and first["title"].startswith("待核：")
+    # Read without its links, it is the original's sentence, and the title of the held page does not stand in the middle of it.
+    assert f"今收到[[{first['slug']}|林合]]成交来借款人民币 120,000.00 元。" in receipt["content"]
+    assert not receipt.get("pending") and receipt["content"].count("120,000.00") == 1
+
+
 # The last character of each name can begin a verb, or link two words, as well.
 @pytest.mark.parametrize("full", ["林合成", "丁测试", "周立付", "陈国交", "吴向", "何为", "欧阳成", "欧阳立付"])
 @pytest.mark.parametrize("settled", [False, True])
