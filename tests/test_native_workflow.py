@@ -15,6 +15,8 @@ NATIVE_ONLY = {
     "tests/test_statement_field_plan_112.py::test_no_reuse_after_rebinding_or_a_new_window",
     "tests/test_statement_field_plan_112.py::test_different_mappings_typed_cells_and_unavailable_accelerator_stay_in_python",
     "tests/test_statement_field_plan_112.py::test_bounds_and_plain_lexical_objects",
+    "tests/test_statement_field_plan_112.py::test_an_uploaded_ordinary_ledger_keeps_the_fast_reader_for_every_row",
+    "tests/test_statement_field_plan_112.py::test_a_card_side_reading_leaves_only_a_cards_rows_to_the_full_reader",
     "tests/test_statement_field_plan_112.py::test_an_accepted_binding_is_consumed_and_does_not_override_later_evidence",
     "tests/test_statement_field_plan_112.py::test_csv_projection_has_an_independent_off_switch_and_preserves_exact_cells",
     "tests/test_statement_field_plan_112.py::test_current_book_flags_require_consistent_plain_posted_balance_evidence",

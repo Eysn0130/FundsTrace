@@ -91,6 +91,18 @@ def test_the_reviews_own_answer_is_written_only_for_a_yes_of_the_path_or_a_no_of
     assert line({"review_path_accepts": 0}, 5) == (None, {"accepts": False, "reasons": [], "said_no": False})
 
 
+@pytest.mark.parametrize("agreement,counts,only", [
+    ("review_vote_unmeasured", {"review_path_offer_only": 1}, True), ("review_basis_offer_only", {"review_path_offer_only": 1}, True),
+    # The judges' own agreement, whatever the review's basis was, and a review whose basis carries it.
+    ("first_vote_unmeasured", {"review_path_offer_only": 1}, False), ("review_vote_unmeasured", {}, False)])
+def test_a_yes_that_would_stay_an_offer_is_not_what_the_program_gives(runner, agreement, counts, only):
+    item = {"field": "counter_account", "column": 4, "agreement": agreement, "receipt_matches": True}
+    assert runner.evidence.offer_only(item, [{"position": "c4", "counts": counts}]) is only
+    assert not runner.evidence.offer_only(item, [{"position": "c5", "counts": {"review_path_offer_only": 1}}])
+    # Another question's receipt says nothing about this suggestion.
+    assert not runner.evidence.offer_only({**item, "receipt_matches": False}, [{"position": "c4", "counts": counts}])
+
+
 RUN = {"held_out": True, "program": "p", "timeout": 7200, "range": [1, 2]}
 
 

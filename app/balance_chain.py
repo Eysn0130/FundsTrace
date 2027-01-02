@@ -126,13 +126,15 @@ from dataclasses import dataclass
 from typing import Literal
 from datetime import datetime, time, timedelta
 from decimal import Decimal
+from functools import lru_cache
 import hashlib
 from itertools import permutations
 import json
 import re
 import threading
+import unicodedata
 
-from . import counterparty, foreground, ledger_sequences
+from . import counterparty, foreground, ledger_sequences, table_pinyin_headings
 
 POLICY = "balance-chain-v1"
 BASIS = "balance_chain"
@@ -160,16 +162,30 @@ _ORDINARY = frozenset(("余额", "账户余额", "合约账户余额", "交易�
                        "currentbalance", "accountbalance",
                        # Read since table-structure-reading-v25 (importer.UNSEEN_SYNONYMS).
                        "结存", "结余", "账户结余", "帐户结余", "期后余额", "帐面余额", "結存", "結餘", "賬戶結餘", "賬面餘額", "餘額", "账户余額"))
+# The same headings as the reader of pinyin reads them: zhanghuyue, jiaoyihouyue and the initials.
+_ORDINARY |= table_pinyin_headings.spellings(_ORDINARY)
+_JOINTS = re.compile(r"[_\-]+")  # as the reader of headings leaves them out (table_import._HEADING_GAPS)
+_UNIT_WORD = re.compile(r"(?:单位|unit)[:]?$")
 _UNIT_TAIL = re.compile(r"[(（\[【<《][^()（）\[\]【】<>《》]*[)）\]】>》]$")
 _CACHE, _CACHE_LIMIT, _CACHE_LOCK = OrderedDict(), 512, threading.Lock()
 
 
+def _without_unit(text):
+    """``text`` without the unit written after it (余额/元, 余额元, 余额/单位:元), as the reader of headings takes it off."""
+    from . import table_import  # It imports this module.
+    for unit in table_import.UNIT_NAMES:
+        if text.endswith(unit):
+            return _UNIT_WORD.sub("", text[:-len(unit)]).rstrip("/")
+    return text
+
+
+@lru_cache(maxsize=4096)
 def eligible_heading(heading):
-    """Whether a balance column may feed the chain: the ordinary vocabulary only."""
-    text = "".join(str(heading or "").split()).casefold()
+    """Whether a balance column may feed the chain: the ordinary vocabulary only, its unit left out."""
+    text = "".join(unicodedata.normalize("NFKC", str(heading or "")).split()).casefold()
     while (stripped := _UNIT_TAIL.sub("", text)) != text:
         text = stripped
-    return text in _ORDINARY
+    return any(name in _ORDINARY or _JOINTS.sub("", name) in _ORDINARY for name in dict.fromkeys((text, _without_unit(text))))
 
 
 def clock(stamp, utc=False, *, minute=False):

@@ -27,7 +27,8 @@ from .evidence import Finding, Tool, Unavailable, render
 # the group; a list the dossier already carries is no longer lent to the review (`REVIEW_TOOLS`).
 # v6: a remark, a name or a file's name is shown only to a question that is about it, and then as quoted data
 # (`shown_text`); an account or a serial is shown where it is one written number.
-VERSION = "evidence-pair-v6"
+# v7: such a text that is one whole business word is written as that word (`shown_text.business`).
+VERSION = "evidence-pair-v7"
 LIST = 1_500
 SHORT = 300
 MAX_ITEMS = 12
@@ -99,10 +100,12 @@ def _number(value):
 
 def _words(value, use):
     """A registered text (a remark, a name) as a model is shown it: quoted as data where the question being
-    answered is about that use (`shown_text.about`), else only where it cannot carry words."""
+    answered is about that use (`shown_text.about`), else only where it cannot carry words or is one whole business word."""
     if use in shown_text.evidence():
         return shown_text.as_data(value, options=shown_text.options(), limit=_VALUE_CHARS).text
-    return _show(value) if shown_text.loose(value, shown_text.options()) == str(value) else shown_text.MARK
+    options = shown_text.options()
+    seen = shown_text.business(value, shown_text.loose(value, options), options)
+    return seen if seen == shown_text.MARK else _show(seen)
 
 
 def _heading(value):
