@@ -294,6 +294,14 @@ test('returned flows display by time then ID (shorter first, then by text) witho
   assert.equal(JSON.stringify(rows), before, 'ordering the view must preserve the response objects and order');
 });
 
+test('a record folded into another of its own side is greyed and said to be the same transfer', async () => {
+  const h = harness();
+  await opened(h, edge(), [flow(17, { same_side_role: 'kept' }), flow(18, { same_side_role: 'folded' })]);
+  const kept = h.row(17), folded = h.row(18);
+  assert.equal(folded.classList.contains('mirror-folded'), true); assert.match(folded.textContent, /与另一行为同一笔/);
+  assert.equal(kept.classList.contains('mirror-folded'), false); assert.doesNotMatch(kept.textContent, /同一笔/);
+});
+
 test('each row opens its own context and the more menu supports Escape focus restoration', async () => {
   const h = harness(); await opened(h); await h.context(18); assert.deepEqual(h.contextOpens, [18]);
   const trigger = h.row(17).querySelector('.edge-more'); trigger.focus(); await trigger.click();
