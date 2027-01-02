@@ -28,7 +28,7 @@ TRIES = 8     # and after so many that taught nothing the kind is left to the fu
 _NUMBER = re.compile(r"((?:[A-Za-z0-9-]{0,39}[A-Za-z-])?)([0-9]{8,40})")
 _PARTY = re.compile(r"((?:[A-Za-z0-9-]{0,39}[A-Za-z-])?)([0-9]{4,40})")
 _STAMP = re.compile(r"[12][0-9]{3}([-/])[0-9]{2}\1[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?")
-_DAY = re.compile(r"[12][0-9]{3}([-/]?)[0-9]{2}\1[0-9]{2}")
+_DAY = re.compile(r"([12][0-9]{3}([-/]?)[0-9]{2}\2[0-9]{2})( 00:00:00)?")  # A workbook keeps a day with a midnight.
 _CLOCK = re.compile(r"[0-9]{2}(:?)[0-9]{2}\1[0-9]{2}")
 _MONEY = re.compile(r"(-?)(?:0|[1-9][0-9]{0,11}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})(?:\.([0-9]{1,2}))?")
 
@@ -45,6 +45,11 @@ _NOTES = {"sheet", "source_row", "financial_effect", "source_account_column", "s
           "candidate_scope", "direction_basis", "balance_basis", "flow_sha256", "identity_cells", "source_time_evidence", "reason",
           "resolution_evidence", "source_field_evidence", "currency_basis", "reported_status", "table_structure_basis",
           source_ledger.FIELD, source_ledger.OWN_CARD_FIELD, identity_complement.CONFLICT_FIELD}
+_TYPES = (int, float, Decimal, dt.datetime, dt.date, dt.time)
+_CENT = Decimal("0.01")
+_ONE_TO_ONE = {"factor": Decimal(1)}
+_WORDS = {"said", "counter_name"}
+_OWN_FACTS = _WORDS | {"row", "amount", "balance", "time", "number", "counter", "cells"}
 _RECORD = {"record_no", "member_path", "source_row", "record_key", "disposition", "reason_code", "details"}
 _PRIVATE = {"_source_row", "_source_sheet", "_source_row_kind", "_record_key"}
 _SPELLINGS = tuple(dict(ensure_ascii=False, separators=(",", ":"), sort_keys=order) for order in (False, True))
@@ -139,8 +144,8 @@ class Form:
             day, clock = (cells[place] for place in self.times)
             if not (one := _DAY.fullmatch(day)) or not (two := _CLOCK.fullmatch(clock)):
                 return None
-            written = one[1], two[1]
-            text = (f"{day[:4]}-{day[4:6]}-{day[6:]}" if not one[1] else day) + " " + (clock if two[1] else f"{clock[:2]}:{clock[2:4]}:{clock[4:]}")
+            written, day = (one[2], one[3], two[1]), one[1]
+            text = (f"{day[:4]}-{day[4:6]}-{day[6:]}" if not one[2] else day) + " " + (clock if two[1] else f"{clock[:2]}:{clock[2:4]}:{clock[4:]}")
         try:
             stamp = dt.datetime.fromisoformat(text.replace("/", "-"))
         except ValueError:
@@ -155,14 +160,21 @@ class Form:
         """(the amount, how it is written) or None."""
         if not (found := _MONEY.fullmatch(text)):
             return None
-        value = Decimal(text.replace(",", ""))
+        value = Decimal(text.replace(",", "")).quantize(_CENT)
         return value, (found[1], "," in text, len(found[2] or ""), value == 0)
 
     def read(self, row):
         """(the kind, the values of the free cells, the texts they may be repeated as) of a plain row, else None."""
-        if type(row) is not list or len(row) != self.width or not all(type(cell) is str for cell in row):
+        if type(row) is not list or len(row) != self.width:
             return None
-        line, one = list(row), self.one
+        line, one, typed = list(row), self.one, None
+        if not all(type(cell) is str for cell in row):
+            if (found := self._typed(row)) is None:
+                return None
+            row, line, typed = found
+            # Of a typed cell only the sums and the times may differ: a number that was stored as a figure may have lost digits.
+            if any(typed[at] and row[at] for at in (*self.numbers, *((one["counter_account"],) if "counter_account" in one else ()))):
+                return None
         if (when := self._stamp(row)) is None:
             return None
         stamp, line[self.times[0]] = when
@@ -212,7 +224,26 @@ class Form:
             line[at] = True
             shown.append(text)
         shown.append("；".join(dict.fromkeys(filter(None, (row[at] for at in self.remarks)))))
-        return tuple(line), (stamp, amount, balance), shown
+        return (tuple(line), typed), (stamp, amount, balance), shown
+
+    def _typed(self, row):
+        """(the texts of a workbook's cells, the cells as they belong to the kind, their types and number formats)."""
+        table, texts, line, typed = self.table, [], [], []
+        for cell in row:
+            kind = type(cell)
+            if kind is str:
+                texts.append(cell), line.append(cell), typed.append(None)
+            elif cell is None:
+                texts.append(""), line.append(None), typed.append(None)
+            elif (kind is table._WorkbookValue and type(cell.value) in _TYPES and cell.stored is None
+                    and not (cell.formula or cell.invalid_type or cell.formula_text)):
+                if type(cell.value) in (int, float, Decimal) and table._shown_factor(cell, _ONE_TO_ONE) != 1:
+                    return None  # Its number format shows another number than the cell holds.
+                text = table._text(cell)
+                texts.append(text), line.append(text), typed.append((type(cell.value).__name__, cell.number_format, cell.date_only))
+            else:
+                return None
+        return texts, line, tuple(typed)
 
 
 _SPLIT = re.compile("\x00([0-9]+)\x00")
@@ -311,7 +342,7 @@ class _Kind:
         _key, (stamp, amount, balance), shown = read
         fields = {name: value for name, value in result.items() if name not in _PRIVATE}
         if (tuple(result) != self.names or tuple(details) != self.labels or result.keys() - fields.keys() != _PRIVATE or identity != self.identity
-                or type(result["amount"]) is not Decimal or (result["trade_time"], result["amount"], result["balance"]) != (stamp, amount, balance)
+                or type(result["amount"]) is not Decimal or repr((result["trade_time"], result["amount"], result["balance"])) != repr((stamp, amount, balance))
                 or details["source_row"] != str(index) or details["flow_sha256"] != table.flow_digest(fields)
                 or any(name not in {"trade_time", "amount", "balance"} and type(value) is not str for name, value in fields.items())):
             raise ValueError("fields")
@@ -346,7 +377,11 @@ class _Kind:
         found = notes.pop(table_amount_sign.FACT)
         if len(notes) != kept:
             return None  # The row asks something, or keeps a cell beside its amount.
-        return {**found, **{name: value for name, value in like.items() if name not in found}}
+        # Rules asked here do not know all a full reading knows (a 是否冲正 cell that says 否 opposes the remark). So words may
+        # fill a row only where they say nothing: each fact but the words themselves must be that of the kind.
+        if any(name not in _OWN_FACTS and (name not in like or like[name] != value) for name, value in found.items()):
+            return None
+        return {**like, **{name: found[name] for name in _WORDS if name in found}}
 
     def facts(self, like, index, row, fields):
         balance = fields["balance"]
@@ -444,5 +479,5 @@ class Kinds:
         expected, self.expected, self.filled = self.expected, None, self.filled + 1
         read = (index, {**record, "details": dict(record["details"])}, fact, {name: value for name, value in result.items() if name not in _PRIVATE}
                 ) if result is not None and fact is not None else (index, record, fact, result)
-        if read != expected or list(read[1]["details"]) != list(expected[1]["details"]) or list(read[2]) != list(expected[2]):
+        if repr(read) != repr(expected) or list(read[1]["details"]) != list(expected[1]["details"]) or list(read[2]) != list(expected[2]):
             raise AssertionError(f"row {expected[0]} filled in from its kind differs from the full reading")

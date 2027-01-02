@@ -25,3 +25,4 @@ title_question titles told told_names told_states totals_apart transaction_statu
 unit_boundaries unit_issue unit_names unit_rows unit_speech unit_words unread_units unsaid upper_row use_tiers value verified_empty_rows
 verified_reference voucher_reference wider_below wider_rows withdrawal_conflicts words_beside workbook_money_issues wrapped_currency yen_forced
 yen_signed yuan_said
+line_of_currency

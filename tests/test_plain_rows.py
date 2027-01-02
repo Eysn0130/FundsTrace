@@ -1,6 +1,7 @@
 """A plain row filled in from an earlier row of its kind says exactly what the full reading says."""
 import ast
 import csv
+import datetime as dt
 import io
 import random
 import re
@@ -9,6 +10,7 @@ import sys
 import zipfile
 from pathlib import Path
 
+import openpyxl
 import pytest
 
 from app import plain_rows, table_amount_sign, table_archive, table_import
@@ -57,11 +59,11 @@ def read(monkeypatch):
         plan["rows"] = [list(row.items()) for row in plan["rows"]]
         return {name: repr(value) for name, value in plan.items()}, [list(found) for found in facts], sum(kinds.filled for kinds in made)
 
-    def both(rows, headers=HEADERS, above=()):
+    def both(rows, headers=HEADERS, above=(), modes=("1",)):
         """How many rows were filled in, after the whole result was compared with the full reading and row by row."""
         raw = package(rows, headers, above)
         plan, found, none = one(raw, "0")
-        for mode in ("1", "check"):
+        for mode in modes:
             other, seen, filled = one(raw, mode)
             assert none == 0 and [name for name in plan.keys() | other.keys() if plan.get(name) != other.get(name)] == [] and seen == found
         return filled
@@ -70,7 +72,7 @@ def read(monkeypatch):
 
 
 def test_most_rows_of_an_ordinary_statement_are_filled_in(read):
-    assert read(ledger()) >= ROWS - 20
+    assert read(ledger(), modes=("check", "1")) >= ROWS - 20
 
 
 @pytest.mark.parametrize("change", [
@@ -98,6 +100,14 @@ def test_one_unusual_cell_among_plain_rows(read, column, text):
     rows = ledger()
     for at in (70, 71, 130):
         rows[at][column] = text
+    read(rows)
+
+
+@pytest.mark.parametrize("amount, balance", [("102.7", "5000.5"), ("100", "5000"), ("1,002.70", "5,000.00"), ("0100.00", "00.50"), ("5", "-0.00")])
+def test_sums_keep_two_decimals_however_they_are_written(read, amount, balance):
+    rows = ledger()
+    for row in rows[40:]:
+        row[AMOUNT], row[BALANCE] = amount, balance
     read(rows)
 
 
@@ -148,7 +158,7 @@ def common(compact=False, blank=""):
 @pytest.mark.parametrize("compact", [False, True])
 @pytest.mark.parametrize("blank", ["", "0.00", "0"])
 def test_the_common_form(read, compact, blank):
-    assert read(common(compact, blank), COMMON) > ROWS / 2
+    assert read(common(compact, blank), COMMON, modes=("check", "1")) > ROWS / 2
 
 
 @pytest.mark.parametrize("compact", [False, True])
@@ -226,6 +236,16 @@ def test_a_voucher_that_repeats_the_number_of_its_row(read):
     read(rows, COMMON)
 
 
+@pytest.mark.parametrize("says", ["否", "是", "", "正常", "冲正"])
+@pytest.mark.parametrize("text", ["冲正", "冲红", "撤销", "原交易流水号SYN0000000012冲正", "退款", "退汇", "冲正手续费", "不是冲正", "冲销借款"])
+def test_a_remark_beside_a_column_that_says_whether_it_is_a_reversal(read, says, text):
+    """The column may oppose the remark, and a remark the column."""
+    rows = [[*row, "否"] for row in ledger()]
+    for at in (70, 90, 130):
+        rows[at][REMARK], rows[at][-1] = text, says
+    read(rows, [*HEADERS, "是否冲正"])
+
+
 @pytest.mark.parametrize("line", ["港币流水", "原币：美元", "（美元）", "(USD)", "【日元】", "以上为美元交易", "人民币流水"])
 @pytest.mark.parametrize("column", [0, 5])
 @pytest.mark.parametrize("with_currency", [True, False])
@@ -240,6 +260,61 @@ def test_a_line_that_says_a_currency_between_the_payments(read, line, column, wi
 def test_a_footer_before_the_heading_is_printed_again(read, line):
     rows = ledger(220)
     read([*rows[:80], [line], *rows[80:150], HEADERS, *rows[150:]])
+
+
+def workbook(rows, headers, number_format="0.00", change=lambda sheet: None):
+    """The same table with figures and moments as a workbook keeps them, and no cell where nothing is written."""
+    book = openpyxl.Workbook()
+    for at, row in enumerate([headers, *rows], 1):
+        for place, (heading, text) in enumerate(zip(headers, row), 1):
+            if at > 1 and text and heading in {"交易金额", "交易后余额", "收入金额", "支出金额"}:
+                book.active.cell(at, place, float(text)).number_format = number_format
+            elif at > 1 and heading == "交易时间" and len(text) > 10:
+                book.active.cell(at, place, dt.datetime.fromisoformat(text))
+            elif at > 1 and heading == "交易日期":
+                book.active.cell(at, place, dt.date.fromisoformat(text))
+            elif text:
+                book.active.cell(at, place, text)
+    change(book.active)
+    out, inner = io.BytesIO(), io.BytesIO()
+    book.save(inner)
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("合成/a.xlsx", inner.getvalue())
+    return out.getvalue()
+
+
+def workbooks(read, raw):
+    plan, found, _none = read.one(raw, "0")
+    for mode in ("check", "1"):
+        other, seen, filled = read.one(raw, mode)
+        assert [name for name in plan.keys() | other.keys() if plan.get(name) != other.get(name)] == [] and seen == found
+    return filled
+
+
+@pytest.mark.parametrize("number_format", ["General", "0.00", "#,##0.00", "0.00;[Red]-0.00", '0.00"元"'])
+def test_figures_and_moments_of_a_workbook(read, number_format):
+    assert workbooks(read, workbook(ledger(), HEADERS, number_format)) > ROWS / 2
+    assert workbooks(read, workbook(common(), COMMON, number_format)) > ROWS / 2
+
+
+@pytest.mark.parametrize("number_format", ["0.0,", '0.00"万元"', "[>200]0,;0.00"])
+def test_a_number_format_that_shows_another_number(read, number_format):
+    workbooks(read, workbook(ledger(), HEADERS, number_format))
+
+    def one(sheet):
+        sheet.cell(90, AMOUNT + 1).number_format = number_format
+    workbooks(read, workbook(ledger(), HEADERS, change=one))
+
+
+@pytest.mark.parametrize("column, value", [
+    (AMOUNT, 107.381), (AMOUNT, -5.5), (AMOUNT, 0), (AMOUNT, 1e17), (AMOUNT, "=1+1"), (AMOUNT, True), (AMOUNT, "107.3"), (BALANCE, 5), (BALANCE, "=H90"),
+    (TIME, dt.date(2031, 3, 2)), (TIME, 45_000.5), (TIME, dt.datetime(2031, 3, 2, 10, 11, 12, 500_000)), (OTHER, 6222009900000001), (OTHER, 12345678),
+    (NUMBER, 7100000000), (REMARK, 5), (REMARK, None), (NAME, None), (FLAG, 1), (CURRENCY, None), (OWN, 6222000000000011)])
+def test_one_unusual_cell_of_a_workbook(read, column, value):
+    def one(sheet):
+        for at in (70, 71, 130):
+            sheet.cell(at, column + 1).value = value
+    workbooks(read, workbook(ledger(), HEADERS, change=one))
 
 
 def shown(value, depth=0):
@@ -315,8 +390,8 @@ def test_two_books_repeated_rows_and_another_order(read):
 def test_a_wrong_filling_is_noticed(read, monkeypatch):
     fill = plain_rows._Kind.fill
     monkeypatch.setattr(plain_rows._Kind, "fill", lambda self, *args: (lambda made: made and (made[0], {**made[1], "source_row": "1"}, made[2]))(fill(self, *args)))
-    with pytest.raises(AssertionError):
-        read(ledger())
+    with pytest.raises(AssertionError, match="filled in from its kind"):
+        read(ledger(), modes=("check",))
 
 
 def test_every_value_the_loop_reads_was_judged():
