@@ -397,7 +397,9 @@ def days_below(parser, rows, header, candidates):
             if stamp is None or not open_rows or groups and not told_by_line:
                 return {}
             told_by_line = True
-            groups, days, open_rows = [*groups, (line, open_rows)], [*days, stamp], []
+            groups.append((line, open_rows))
+            days.append(stamp)
+            open_rows = []
             continue
         if len(row) <= max(item["index"] for item in (*times, *clocks, *split)):
             continue
@@ -417,7 +419,9 @@ def days_below(parser, rows, header, candidates):
             stamp = parser._posted_day(parser._value(row, times[0]))
             if stamp is None or told_by_line:
                 return {}
-            groups, days, open_rows = [*groups, (line, open_rows)], [*days, stamp], []
+            groups.append((line, open_rows))
+            days.append(stamp)
+            open_rows = []
     if len(groups) < 2 or any(later <= earlier for earlier, later in zip(days, days[1:])) or any(
             one[1] > two[1] for _line, group in groups for one, two in zip(group, group[1:])):
         return {}
