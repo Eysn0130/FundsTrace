@@ -143,6 +143,8 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "row_direction_shared": "另一份导入里也有这一笔，收付方向相反。这一份里若另有一行才是那一笔，请先指定那一行；否则请先收回那一份里的指定，或撤回其中一份导入",
            "row_direction_opposed": "同一笔在这份文件的另一处已写明或指定了相反的收付方向，原记录未改动",
            "row_direction_settled": "这张表里提同一问题的账号已有变化，请刷新后核对",
+           "answer_unread": "这一行另有内容读不出，按所选答案仍不能计入，原记录未改动",
+           "answer_still_counted": "按所选答案仍会计入这一行，原记录未改动",
            "row_direction_unread": "按所选方向仍不能入账，原记录未改动",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
@@ -519,7 +521,7 @@ def _accounts(rows):
 
 
 def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, region_readings=None,
-           unit_statement=None, retry_balance=None, explicit_statement=None, **options):
+           unit_statement=None, retry_balance=None, explicit_statement=None, member_mappings=None, **options):
     """Parse a source; ``identity_complement`` turns the same-class identity reading on or off (None: as the caller's).
 
     The plan records whether the reading read it and whether a header it
@@ -538,7 +540,7 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
         with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
               table_import.region_readings(**(region_readings or {})),
               unit_statement_reading.reading(unit_statement), return_interval.reading(retry_balance),
-              statement_evidence.reading(explicit_statement)):
+              statement_evidence.reading(explicit_statement), table_archive.member_mappings(member_mappings)):
             identity_version = identity_reading.version()
             parsed = _parse_read(source, mode, mapping, **options)
     except table_import.ModelColumnError as error:
@@ -2358,13 +2360,19 @@ IDENTITY_COLUMNS = ["case_id", "source_id", "record_no", "side", "account_column
 
 def _write_feedback_journal(cid, source_id, plan):
     """Persist disposition metadata; original cells stay in the uploaded file."""
-    refs = plan["_plan_store"].mapping() if plan.get("_plan_store") is not None else {}
+    # One byte for each record, by its number: what its link says, or nothing. A journal is up to millions of records.
+    dispositions = None, "imported", "duplicate"
+    refs, linked = bytearray(len(plan["records"]) + 1), 0
     cursor = db.con().execute("select source_row,disposition from flow_sources where case_id=? and source_id=?", [cid, source_id])
     while batch := cursor.fetchmany(4096):
         for position, disposition in batch:
             if disposition not in {"imported", "duplicate"}:
                 raise importer.ImportError("反馈包来源关联处置无效")
-            refs[position] = "imported" if disposition == "imported" else "duplicate"
+            if not 0 < position < len(refs):
+                linked += 1  # A link to no record of this journal: the count below never agrees.
+                continue
+            linked += not refs[position]
+            refs[position] = dispositions.index(disposition)
     columns = ["case_id", "source_id", "member_path", "role", "sha256", "size_bytes", "encoding", "row_count"]
     members = [[cid, source_id, *[member[key] for key in columns[2:]]] for member in plan["members"]]
     if members:
@@ -2374,7 +2382,6 @@ def _write_feedback_journal(cid, source_id, plan):
     values, encoded_bytes = [], 0
     identity_rows = []
     from .. import counterparty_copies
-    disposition_of = lambda record: refs.get(record["record_no"], record["disposition"])
 
     def write_batch():
         frame = importer.pd.DataFrame(values, columns=columns)
@@ -2394,16 +2401,17 @@ def _write_feedback_journal(cid, source_id, plan):
         if record["record_no"] != number:
             raise importer.ImportError("反馈包来源记录序号不连续")
         if record["disposition"] == "accepted":
-            if record["record_no"] not in refs:
+            if not refs[number]:
                 raise importer.ImportError("反馈包来源关联不完整")
             accepted_count += 1
+        disposition = dispositions[refs[number]] or record["disposition"]
         # A staged record hands out copies: take the cells from one copy and encode that copy.
         record_details = dict(record["details"])
         if (cells := record_details.pop(table_import.IDENTITY_CELLS_FIELD, None)) is not None:
             found = table_import.identity_cell_rows(cells)
             identity_rows.extend([cid, source_id, record["record_no"], *row] for row in found)
             # The narrow table stays with the case; what the counterparty's copies are read by goes with its journal.
-            if disposition_of(record) in ("imported", "duplicate"):
+            if disposition in ("imported", "duplicate"):
                 record_details.update(counterparty_copies.card_of(found))
         details = _json(record_details)
         size = len(details.encode("utf-8"))
@@ -2413,9 +2421,9 @@ def _write_feedback_journal(cid, source_id, plan):
             write_batch()
             encoded_bytes = 0
         values.append([cid, source_id, record["record_no"], record["member_path"], record["source_row"], record["record_key"],
-                       refs.get(record["record_no"], record["disposition"]), record["reason_code"], details])
+                       disposition, record["reason_code"], details])
         encoded_bytes += size
-    if accepted_count != len(refs):
+    if accepted_count != linked:
         raise importer.ImportError("反馈包来源关联不完整")
     if values:
         write_batch()
@@ -3162,7 +3170,7 @@ def _reading_options(session, request):
 def _member_reading_options(request):
     """How a saved archive session reads its members: isolation, and as one batch of a larger upload."""
     return {"member_isolation": request.get(_MEMBER_ISOLATION), "upload_notes": _batch_notes(request),
-            "defer_unreadable": _BATCH in request}
+            "defer_unreadable": _BATCH in request, "member_mappings": import_column_decision.member_mappings(request)}
 
 
 def _before_reference_rule(source, session, request, proof):
@@ -3321,6 +3329,15 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES):
                 raise ServiceError(409, "preview_changed", "请按当前来源预览指定列的含义")
             import_column_decision.state_parties(request, [item.model_dump() for item in stated_parties])
+        stated_members = getattr(body, "member_mappings", None)
+        if stated_members is not None:
+            if surface != "v1" or not revision or apply_physical_layout or profile not in table_archive.SUPPORTED_PROFILES:
+                raise ServiceError(409, "preview_changed", "请按当前压缩包预览改选文件字段")
+            for item in stated_members:
+                if item.mapping is not None and not set(item.mapping) <= set(table_import.mapping_fields(profile)):
+                    raise ServiceError(422, "invalid_mapping", "表格映射字段不存在或不明确，请重新预览")
+                _reject_document_number_mapping(item.mapping or {})
+            import_column_decision.state_members(request, [item.model_dump() for item in stated_members])
         column_choice = getattr(body, "column_decisions", None)
         released = False
         if column_edits is not None or not same_mapping:
@@ -3540,7 +3557,7 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
                             retain_physical_csv=refresh_direct_endpoints,
                             transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
                             pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
-                            member_isolation=request.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(request), defer_unreadable=_BATCH in request,
+                            **_member_reading_options(request),
                             narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
         try:
             if (is_table and not layout and overrides and chosen_mapping
@@ -3554,6 +3571,7 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
                 import_column_decision.check_applied(session, request, parsed[0].attrs.get("table_plan"))
             import_column_decision.settle_flags(request, parsed[0].attrs.get("table_plan"), stated_flags is not None)
             import_column_decision.settle_parties(request, parsed[0].attrs.get("table_plan"), stated_parties is not None)
+            import_column_decision.check_members(request, parsed[0].attrs.get("table_plan"))
             evidence_resolution.operation_context(parsed, session["sha256"])
             # A reviewed re-read previews again as a fresh upload without the registration it replaces.
             replacing = frozenset({request[REREAD_REPLACES_KEY]}) if request.get(REREAD_REPLACES_KEY) else frozenset()
@@ -4097,7 +4115,7 @@ def _read_committed(session, request):
                              and not overrides and layout is None and not request.get("reference_policy")
                              and session["suffix"] in {".csv", ".tsv", ".txt", ".xlsx"}
                              and type(saved := _session_reading(request, table_amount_sign.RECEIPT_KEY)) is int
-                             and saved in (31, 32, 33, 34))
+                             and saved >= 31)  # Every later reading pairs them too: a list of versions lost v35 here.
             if select_events:
                 run_options.update(table_profile=table_import.VOUCHER_REFERENCE_PROFILE, _auto_event_profile=True,
                                    retain_physical_csv=session["surface"] == "v1" and not request.get(_INTAKE_KEY))
@@ -4553,8 +4571,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
                         {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
             if request.get(import_column_decision.ANSWERING):
-                from . import import_row_direction_answer
+                from . import import_answers, import_row_direction_answer
                 import_row_direction_answer.require_counted(session["case_id"], import_id, request)
+                import_answers.require_status(session["case_id"], import_id, request)
                 import_row_direction_answer.draw(session["case_id"], import_id, request)
             if mains is not None:
                 newly_main = tracing.main_accounts(session["case_id"]) - mains
@@ -5219,7 +5238,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     if _REFERENCE_COLUMNS_TRIAL in stored:
                         request[_REFERENCE_COLUMNS_TRIAL] = stored[_REFERENCE_COLUMNS_TRIAL]
                 for kept in (import_column_decision.KEY, import_column_decision.FLAGS, import_column_decision.PARTIES,
-                             import_column_decision.ROWS, import_column_decision.ANSWERING, import_column_decision.FIRST_READING):
+                             import_column_decision.MEMBERS, import_column_decision.ROWS, import_column_decision.ANSWERING, import_column_decision.FIRST_READING):
                     if kept in stored:
                         request[kept] = stored[kept]
                 if revision is not None and not (extra or {}).get(_RESUMED_UPDATED):
@@ -6062,6 +6081,8 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                     item['row_direction'] = {**choice, **({'accounts': accounts} if accounts else {})}
                 if (whose := import_answers.account_choice(item['details'])) is not None:
                     item['table_account'] = whose
+                if (counted := import_answers.status_choice(item['details'], item['disposition'])) is not None:
+                    item['row_status'] = counted
         summary = receipt.get('table_summary') or {}
         documents = [document for document in summary.get('documents', []) if document['member_path'] == member_path]
         document = documents[0] if documents else {'header_row': 1} if source['parser_version'] in feedback_import.SUPPORTED_PROFILES else {}

@@ -44,10 +44,13 @@ VERSION = 1
 FLAGS = "_direction_values_v1"
 # What the user said the open columns of the other party hold (`RepreviewRequest.party_columns`).
 PARTIES = "_party_columns_v1"
+# The columns the user chose for single files of an archive, whole mappings of their own.
+MEMBERS = "_member_mappings_v1"
 # What the user said at single rows (`import_answers`): [{member_path, source_row, direction}], and for every other
 # question [{member_path, source_row, field, value, at}].
 ROWS = "_row_directions_v1"
 # In an import that only gives rows a direction, or takes it back: [[member_path, source_row, direction or None]].
+STATUS = "status"    # the field of an answer in ROWS that says whether a row counts
 ACCOUNT = "account"  # the field of an answer in ROWS that says whose account stands above a table
 ANSWERING = "_row_directions_given_v1"
 # With it: the registration the first of these answers replaced.
@@ -96,6 +99,7 @@ def region_readings(request):
             (item["member_path"], item["table"], item["scope"], item["source_row"]) if "scope" in item else
             (item["member_path"], item["table"]): item["value"]
             for item in answers if item.get("field") == ACCOUNT}
+        found["row_counts"] = {(item["member_path"], item["source_row"]): item["value"] for item in answers if item.get("field") == STATUS}
     return found or None
 
 
@@ -150,7 +154,35 @@ def settle_parties(request, plan, given):
 
 def said(request):
     """Whether the user explained words or columns of this import, which no plain upload of its original repeats."""
-    return bool(request.get(FLAGS) or request.get(PARTIES))
+    return bool(request.get(FLAGS) or request.get(PARTIES) or request.get(MEMBERS))
+
+
+def state_members(request, stated):
+    """Keep the columns the user chose for single files of an archive. Each entry replaces that file's own earlier
+    choice, and one without a mapping returns the file to the automatic reading; the other files keep theirs."""
+    paths = [item["member_path"] for item in stated]
+    if len(set(paths)) != len(paths):
+        raise ServiceError(422, "invalid_mapping", "同一文件只能提交一组字段")
+    supersede_members(request, set(paths))
+    kept = [item for item in request.get(MEMBERS, ()) if item["member_path"] not in paths]
+    request.pop(MEMBERS, None)
+    if kept := kept + [item for item in stated if item["mapping"] is not None]:
+        request[MEMBERS] = kept
+
+
+def check_members(request, plan):
+    """After the parse: every file the user chose columns for was met and read by them."""
+    from .. import table_archive
+
+    read = [document["member_path"] for document in (plan or {}).get("documents", ()) if document.get(table_archive.MEMBER_MAPPING)]
+    if any(not any(path == item["member_path"] or item["member_path"].startswith(path + "/") for path in read)
+           for item in request.get(MEMBERS, ())):
+        raise ServiceError(422, "invalid_mapping", "压缩包内没有所选的流水文件，请重新预览")
+
+
+def member_mappings(request):
+    """The parse input of those choices: {member_path: (mode, mapping)}, or None."""
+    return {item["member_path"]: (item["mode"], item["mapping"]) for item in request.get(MEMBERS, ())} or None
 
 
 def kept_rows(import_id):
@@ -249,15 +281,32 @@ def supersede(request, kept=()):
         _store(request, decisions, list(current.get("superseded", ())), list(current.get("rejected", ())), kept)
     if decisions:
         _store(request, [], [*current.get("superseded", ()), *decisions][-64:], list(current.get("rejected", ())))
-        # A confirmation the user went back on is not offered again, and a
-        # column the models agreed on is from now on only suggested (the user
-        # remapping is how a wrong adoption is corrected).
-        for entry in decisions:
-            if _withdrawable(entry) and not (entry["basis"] == RULE and entry["field"] in kept):
-                import_agreement.withdraw(entry["decision"].get("header_sha256"), entry["field"], entry["column"])
-            if header := entry["decision"].get("header_sha256"):
-                db.x("delete from import_column_memory where header_sha256=? and field=? and column_number=?",
-                     [header, entry["field"], entry["column"]])
+        _take_back(decisions, kept)
+
+
+def _take_back(decisions, kept=()):
+    """A confirmation the user went back on is not offered again, and a column the models agreed on is from now
+    on only suggested (the user remapping is how a wrong adoption is corrected)."""
+    for entry in decisions:
+        if _withdrawable(entry) and not (entry["basis"] == RULE and entry["field"] in kept):
+            import_agreement.withdraw(entry["decision"].get("header_sha256"), entry["field"], entry["column"])
+        if header := entry["decision"].get("header_sha256"):
+            db.x("delete from import_column_memory where header_sha256=? and field=? and column_number=?",
+                 [header, entry["field"], entry["column"]])
+
+
+def supersede_members(request, paths):
+    """The same for the files whose columns the user now chooses; frozen choices of the other files stay."""
+    from .decisions import import_readings
+
+    current = request.get(KEY) or {}
+    decisions, readings = list(current.get("decisions", ())), frozen_readings(request)
+    gone = [entry for entry in decisions if entry["member_path"] in paths]
+    left = [item for item in readings if item["member_path"] not in paths or item["reading"] == import_readings.HEADER]
+    if gone or len(left) != len(readings):
+        _store(request, [entry for entry in decisions if entry not in gone],
+               [*current.get("superseded", ()), *gone][-64:], list(current.get("rejected", ())), left)
+        _take_back(gone)
 
 
 def unqualified(entry):

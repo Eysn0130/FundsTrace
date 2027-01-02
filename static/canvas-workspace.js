@@ -38,6 +38,7 @@
         return false;
       }
       job = value; sync();
+      let draft = null;
       try {
         if (['new', 'clone', 'delete'].includes(action) && !await options.canLeave(context)) return false;
         if (!current(value)) return false;
@@ -48,6 +49,8 @@
         if (!options.ready(action)) throw new Error('画布正在处理，请稍后操作');
         let snapshot = null;
         if (action === 'save' || action === 'clone') {
+          if (action === 'save') draft = await options.holdDraft?.();
+          if (!current(value)) return false;
           snapshot = await options.collect();
           if (!current(value)) return false;
           if (!snapshot) throw new Error('图谱已变化，请重新操作');
@@ -55,7 +58,7 @@
         if (!current(value)) return false;
         if (!options.ready(action)) throw new Error('画布正在处理，请稍后操作');
         let path = '/api/canvases/save';
-        let body = { case_id: context.caseId, canvas_id: action === 'new' ? null : context.canvasId, name, snapshot };
+        let body = { case_id: context.caseId, canvas_id: action === 'new' ? null : context.canvasId, name, snapshot, ...draft?.fields };
         if (action === 'clone') { path = '/api/canvases/clone'; body = { case_id: context.caseId, from_canvas: context.canvasId, name, snapshot }; }
         if (action === 'rename') { path = '/api/canvases/rename'; body = { case_id: context.caseId, canvas_id: context.canvasId, name }; }
         if (action === 'delete') {
@@ -70,6 +73,7 @@
         const result = await options.request(path, action === 'delete' ? { method: 'DELETE' } : {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         value.committed = true;
+        draft?.release(true); draft = null;
         if (!current(value)) return true;
         await options.publish(action, context, action === 'rename' ? { ...result, name } : result, snapshot);
         if (current(value)) options.complete?.();
@@ -91,6 +95,7 @@
         }
         return false;
       } finally {
+        draft?.release(false);
         if (job === value) job = null;
         sync();
       }

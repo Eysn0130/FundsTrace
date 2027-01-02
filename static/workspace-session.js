@@ -83,6 +83,7 @@
   function restore() {
     const draft = drafts.get(state.caseId,state.canvasId);
     if (!draft || state.graphLoading) return false;
+    window.FundsCanvasDrafts?.renew(draft);
     restoring = true;
     try {
       cancelGraphLayout();

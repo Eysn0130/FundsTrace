@@ -132,7 +132,8 @@ def check_book(client, case, raw, sid=None):
         assert (item["payer_account"], item["payee_account"]) == ((OWN, PARTY) if i % 2 else (PARTY, OWN))
     [dot] = [edge["possible_reversal"] for edge in _edges(client, case) if edge.get("possible_reversal")]
     assert dot == {"count": 1, "ids": [items[2]["id"]]}
-    assert not source_ledger.open_questions(case)
+    # It counts, and stays open until the user answers (ruling of 2027-01-02).
+    assert [(q["state"], q["record_no"]) for q in source_ledger.open_questions(case)] == [("counted", rows[2]["record_no"])]
     note = source_ledger.direction_question_note(case, items[2]["id"])
     assert "原第 6 行" in note and "「账务调整」" in note and "原第 5 行" in note
     assert rows[2]["details"][sign.SUSPECT_REASON_FIELD] in note
@@ -360,7 +361,7 @@ def test_registered_zoned_adjustment_and_independent_denial(client, database, ma
             assert (entry["trade_time"], entry["amount"], entry["currency"], entry["summary"]) == (stamp, amount, unit, word)
             assert (entry["payer_account"], entry["payee_account"]) == ((own, peer) if way == "出" else (peer, own))
         assert source_ledger.reversal_suspects(cid, [v["id"] for v in entries]) == {by_row[3]["id"]}
-        assert not source_ledger.open_questions(cid)
+        assert [q["state"] for q in source_ledger.open_questions(cid)] == ["counted"]
         note = source_ledger.direction_question_note(cid, by_row[3]["id"])
         assert "原第 3 行" in note and "原第 2 行" in note and "「調賬」" in note
         return note

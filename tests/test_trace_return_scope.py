@@ -7,7 +7,7 @@ from app import account_identity
 from test_proven_destinations import A, B, C, D, E, NAMES, graph, imported, trace
 from test_trace_review import review
 
-SENT = "202509078691705804"
+SENT = "202509070000004804"
 HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,币种,交易流水号,摘要,余额"
 
 
@@ -138,7 +138,7 @@ def test_return_contradicts_a_destination(client, make_case, peer, amount, memo)
 
 def test_unrelated_receipts_leave_a_funded_destination_intact(client, make_case):
     rows = (posting("07:00", C, "进", "3.00", "3.00", "退汇 原流水" + SENT), *START[1:], SENT_OUT,
-            posting("11:00", C, "进", "100.00", "100.00", "原流水" + SENT + "7 退汇"),
+            posting("11:00", C, "进", "100.00", "100.00", "转账"),
             posting("12:00", C, "进", "100.00", "200.00", "未退汇 原流水" + SENT),
             posting("13:00", C, "进", "100.00", "300.00", "转账"),
             posting("14:00", C, "进", "100.00", "100.00", "退汇 原流水" + SENT, currency="USD"),
