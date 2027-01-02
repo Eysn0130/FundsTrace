@@ -10,7 +10,7 @@ import pytest
 from app import account_identity, db, event_resolution, evidence_resolution, posting_days, source_ledger
 from test_mirror_pending_groups import export_import
 from test_ordinary_role_headers import _commit, preview
-from test_posting_days import ACCOUNT, CARD, DAY, _at, _book, _count, _rows
+from test_posting_days import ACCOUNT, CARD, DAY, _at, _book, _count, _rows, _three
 
 EARLY, LATE = "2024-03-22", "2024-03-23"
 
@@ -270,3 +270,21 @@ def test_a_day_holds_the_payment_only_where_it_is_shown(client, make_case):
             _say(client, case, item, value).raise_for_status()
             assert (listed(day), listed(other)) == (1, 0), (value, tracked)
             assert drawn() == [(1, day, day)] and (played(day), played(other)) == (1, 0), (value, tracked)
+
+
+def test_any_of_three_days_can_be_chosen(client, make_case):
+    at, rows, files = _three((CARD, ACCOUNT, CARD))
+    case = make_case("three days")
+    for raw in files:
+        _bring(client, case, raw)
+    [item] = _listed(client, case)
+    days = [f"{at + place * DAY:%Y-%m-%d}" for place in range(3)]
+    assert sorted({row["day"] for row in item["days"] if row["answerable"]}) == days
+    for day in (days[2], days[1], days[0]):
+        _say(client, case, item, day).raise_for_status()
+        assert _shown(client, case) == [day] and not _open(case) and _count(client, case) == len(rows)
+        found = [client.get(f"/api/v1/cases/{case}/flows", params={"page_size": 200, "time_from": one, "time_to": one}).raise_for_status().json()["cnt"]
+                 for one in days]
+        assert found == [int(one == day) for one in days]
+    _say(client, case, item, None).raise_for_status()
+    assert _open(case) == ["date"]
