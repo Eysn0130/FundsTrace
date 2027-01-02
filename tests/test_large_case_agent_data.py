@@ -1,7 +1,7 @@
 """The Agent's read-only copy of a large case is built within the shipped memory budget, and holds what it always held."""
 import pytest
 
-from app import analysis_snapshot
+from app import account_identity, analysis_snapshot
 from app.services import case_database
 
 
@@ -37,6 +37,8 @@ def recorded_case(database, make_case, count):
         select distinct case_id,event_id,'CNY',7.5,'{}' from event_members where case_id=? and status='confirmed'""", [cid])
     database.x(f"""insert into mirror_pairs select ?,(n+{half}-{half}%20)*5,n*5,n*5,'120s' from range(1,{half}) r(n) where n%20=5""", [cid])
     database.x(f"""insert into same_side_folds select ?,n*5,(n+{half}-{half}%20)*5 from range(1,{half}) r(n) where n%20=7""", [cid])
+    # These rows come from no import that would have compared the books: that is done, and found nothing.
+    database.x("insert into ledger_identity_state(case_id,policy) values (?,?)", [cid, account_identity.POLICY])
     analysis_snapshot.invalidate(cid, refresh_source_index=False)
     database.x("checkpoint")
     return cid

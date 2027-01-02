@@ -32,7 +32,7 @@ REBUILT = {
     "account_partial_matches", "account_partials", "account_spelling_matches", "account_spellings", "assumed_currencies",
     "card_accounts", "case_reversals", "counterparty_copies", "counterparty_own_prints", "covered_payments", "event_members",
     "event_observation_cache", "flow_source_cards", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds",
-    "lent_currencies", "mirror_card_aliases", "mirror_card_doubts", "mirror_card_ends", "mirror_fold_groups",
+    "lent_currencies", "mirror_card_aliases", "mirror_card_doubts", "mirror_card_ends", "mirror_chances", "mirror_fold_groups",
     "mirror_group_members", "mirror_groups", "mirror_pairs", "mirror_waiting", "own_transfers", "posting_days", "resolution_entities",
     "resolution_subject_aliases", "resolved_endpoints", "resolved_events", "same_side_folds", "same_side_group_members",
     "same_side_group_pairs", "same_side_groups", "same_side_own_prints", "source_ledger_index",
@@ -260,6 +260,13 @@ def payer_and_payee(client, make_case):
     return case
 
 
+def brought_together_by_chance(client, make_case):
+    """Two books whose rows no number and no name ties: nobody is asked about them, and the pairs are listed."""
+    from test_mirror_couples import _strangers
+    from test_mirror_same_number import _case
+    return _case(client, make_case, *_strangers(20, 35, 50))
+
+
 # What each example must fill, so that equal never means empty.
 EXAMPLES = {
     partly_asked: {"import_identity_cells", "card_accounts", "flow_source_cards", "mirror_card_doubts", "mirror_card_ends", "mirror_group_members",
@@ -274,6 +281,7 @@ EXAMPLES = {
     exchanged: {"counterparty_copies", "counterparty_own_prints", "mirror_fold_groups"},
     judged_one_way: {"same_side_decisions", "same_side_decision_members", "source_number_cells"},
     a_day_apart: {"posting_days"}, answered_step: {"trace_judgments"}, payer_and_payee: set(),
+    brought_together_by_chance: {"mirror_chances"},
 }
 # No example here fills these.
 EMPTY_HERE = {"account_spelling_matches", "covered_payments", "event_observation_cache", "mirror_waiting", "resolved_events", "source_ledger_index",
