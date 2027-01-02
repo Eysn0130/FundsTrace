@@ -44,7 +44,7 @@ from . import original_currency, reversal_spelling, table_quotes, table_row_doub
 from . import feedback_limits, long_number_reading, owed_tables, native as _statement_native
 from . import return_interval, statement_currency, statement_evidence, table_currency_context, unit_statement_reading
 from . import pdf_ledger, pdf_tables
-from . import identity_complement, table_unseen_headings
+from . import identity_complement, table_pinyin_headings, table_unseen_headings
 from . import printed_figures
 from .account_keys import (
     CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, masked as _masked_number, spelling_key as _spelling_key,
@@ -3474,6 +3474,26 @@ def _region_payments(rows, first, width):
             yield row
 
 
+def _spelled_out(headers, region_rows):
+    """The headings, with those written in pinyin as the Chinese heading they spell (table_pinyin_headings)."""
+    names = [_norm(text) if (text := _text(header)) else "" for header in headers]
+    if not table_structure_reading.pinyin_headings() or not any(name.isascii() and name.isalpha() for name in names):
+        return headers
+    paid = []
+
+    def cells(index):
+        if region_rows is None:
+            return None
+        if not paid:
+            paid.append(list(_region_payments(*region_rows[:2], len(headers))))
+        return [row[index] for row in paid[0] if _cell_present(row[index])]
+    plain = {"factor": Decimal(1), "unit": "元/默认基础单位"}
+    meant = table_pinyin_headings.translate(
+        names, cells, lambda cell: _time(cell) is not None, lambda cell: _money(cell, plain)[0] is not None,
+        _names_currency, lambda cell: _no_entry(_text(cell)))
+    return [meant.get(index, header) for index, header in enumerate(headers)] if meant else headers
+
+
 def _as_defined(headers, region_rows, profile):
     """The headings, with those the administrator's templates define written as the heading of that meaning (2026-12-29).
 
@@ -3630,6 +3650,7 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
     defined = profile in READING_PROFILES and table_structure_reading.active() and table_structure_reading.expanded_headings()
     written = headers
     if defined:
+        headers = _spelled_out(headers, region_rows)
         headers = _as_defined(headers, region_rows, profile)
     found = {}
     # F79: one suffix naming the other side makes every suffixed split heading of the row the user's.
@@ -5222,6 +5243,8 @@ def _locate_header(raw, profile=IDENTITY_PROFILE):
                        | (_reading_time_headings() if table_structure_reading.active() and profile in READING_PROFILES
                           else frozenset())
                        | (table_unseen_headings.time_names() if table_structure_reading.active() and table_structure_reading.expanded_headings()
+                          and profile in READING_PROFILES else frozenset())
+                       | (table_pinyin_headings.TIME_NAMES if table_structure_reading.active() and table_structure_reading.pinyin_headings()
                           and profile in READING_PROFILES else frozenset())) if type(profile) is str else ()
     for index, row in enumerate(raw):
         # One ordinary cell cannot supply both time and money candidates.
