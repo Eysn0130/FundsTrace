@@ -64,7 +64,8 @@ def calculate(case_id, request, *, trial_originals=False):
                 "note": "仅追踪已记录账面模型中首次离开所选账户前的份额；再入账不恢复已退出的来源标签。"},
             "limitations": [*principal_ledger.limitations(*ledgers), "external_boundary_returns_unknown"],
             "assessment": [{"condition": "boundary", "status": "unknown", "kind": "missing_evidence", "source_ids": [],
-                            "message": "现实外部回流未知；首次退出仅是本次账面模型的归属边界，不证明资金终止"}],
+                            "message": "现实外部回流未知；首次退出仅是本次账面模型的归属边界，不证明资金终止"},
+                           *principal_evidence.unsettled(case_id)],
             "reasons": [], "interval": {"start": request.start, "end": request.end}}
     if reasons:
         return {**output, "status": status if status != "ready" else "unknown", "reasons": sorted(set(reasons))}
