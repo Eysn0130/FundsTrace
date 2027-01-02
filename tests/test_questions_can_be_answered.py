@@ -82,7 +82,9 @@ def test_a_sign_nobody_can_prove_is_answered_at_its_dot_and_in_the_list(client, 
     _answer(client, database, case, asked, "out")
     assert _ways(database, case) == {**before, "250.00": "out", "100.00": "out"}
     assert _dots(client, database, case) == ["500.00"]
-    assert set(_listed(client, case)) == {(2, None), (4, "out")}
+    listed = _listed(client, case)
+    assert set(listed) == {(2, None), (4, "out")}
+    assert {"heading": "交易金额", "raw": "250.00"} in listed[4, "out"]["cells"]
     said = _record(client, database, case, "250.00")["question"]
     assert said["value"] == "out"
     _answer(client, database, case, said, None)

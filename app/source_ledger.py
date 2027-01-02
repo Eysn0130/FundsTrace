@@ -2113,7 +2113,8 @@ def _answered_rows(case_id):
     return [{**{key: row[key] for key in ("source_id", "record_no", "member_path", "source_row", "filename")},
              "currency": row["currency"] or "", "amount": None if row["amount"] is None else format(row["amount"], ".2f"),
              "trade_time": None if row["trade_time"] is None else row["trade_time"].isoformat(sep=" "),
-             "note": row["told"] or ANSWER_CONVENTION, "party": {"account": row["party_account"] or "", "name": row["party_name"] or ""}, "summary": row["summary"] or "", "direction": answered(row["answer"])}
+             "note": row["told"] or ANSWER_CONVENTION, "party": {"account": row["party_account"] or "", "name": row["party_name"] or ""}, "summary": row["summary"] or "",
+             "direction": answered(row["answer"]), "cells": json.loads(row["answer"])["cells"] if answered(row["answer"]) else []}
             for row in db.q_raw(f"""select r.source_id,r.record_no,r.member_path,r.source_row,p.filename,f.amount,f.currency,f.summary,
                 case when f.self_account=f.payer_account then f.payee_account else f.payer_account end party_account,
                 case when f.self_account=f.payer_account then f.payee_name else f.payer_name end party_name,

@@ -136,7 +136,7 @@ export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }:
           <td className="mono time-cell">{displayTradeTime(row)}</td>
           <td>{row.party.name || row.party.account ? <>{row.party.name}{row.party.account && <small className="mono">{row.party.account}</small>}</> : '—'}</td>
           <td className="row-direction-cells">{row.cells.length ? row.cells.map((cell, index) => <span key={index}>{cell.heading}「{cell.raw}」</span>) : row.summary || '—'}</td>
-          <td>{row.note}{!!row.covers && <small>同表另有 {row.covers} 行{row.currency ? ` ${row.currency} 记录` : ''}随本行认定</small>}</td>
+          <td className="row-direction-note">{row.note}{!!row.covers && <small>同表另有 {row.covers} 行{row.currency ? ` ${row.currency} 记录` : ''}随本行认定</small>}</td>
           <td className="align-right money-cell mono"><span className="ledger-amount">{row.amount == null ? '金额待定' : formatMoney(row.amount)}</span><small>{row.currency || '未标注币种'}</small></td>
           <td>{row.row_status
             ? <RowStatusSelect choice={{ ...row.row_status, reason: null }} place={`${row.filename}原始第 ${row.source_row} 行`} disabled={!!busy || !client.answerImport}
