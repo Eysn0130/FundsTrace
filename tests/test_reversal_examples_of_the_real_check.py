@@ -1,7 +1,9 @@
 """Invented tables with the faults that the check on real statements found in the one reversal decision (2027-01-02)."""
 import pytest
 
+from app import db
 from test_fee_back_with_its_transfer import HEADS, _left
+from test_reversal_ruling_all import _commit, preview
 
 ONE, TWO = "622200000000000045,虚构乙建材有限公司", "622200000000000078,虚构丙贸易有限公司"
 ORDER = "跨行转账给虚构乙建材有限公司订单货款"
@@ -103,3 +105,28 @@ def test_a_transfer_and_its_fee_leave_together_past_a_nearer_equal_transfer(clie
             *([("2024-03-07 11:00:00", "15.00", "", "出", ",", fee, "311200002")] if fees == "another" else []), *(back[::-1] if swapped else back)]
     counted, _asked = _left(client, make_case, _rows(*rows))
     assert {number for number, _ in counted} == {"311200002"}
+
+
+CANCELLED_HEADINGS = "交易卡号,交易账号,交易时间,交易金额,交易余额,收付标志,交易对手账卡号,对手户名,摘要说明,交易币种,交易是否成功,交易流水号"
+RECEIPTS = {"company": "100000000011,测试甲建材有限公司,手机转账 货款", "clearing": "10000000000000033,待处理代销基金业务清算资金,交易卡号10000000000000033基金赎回",
+            "nobody": ",,转账收入"}
+
+
+@pytest.mark.parametrize("alone", (False, True))
+@pytest.mark.parametrize("receipt", RECEIPTS)
+def test_a_cancelled_order_of_another_person_never_takes_back_a_receipt(client, make_case, receipt, alone):
+    """An equal amount paid right after a receipt always restores the balance. The row itself names whom it paid."""
+    own = ["2024-03-05 09:00:00,700.00,10700.00,进,6222000000000000789,李测试,收款,人民币,成功,41120001",
+           f"2024-03-07 09:00:00,5000.00,15700.00,进,{RECEIPTS[receipt]},人民币,成功,41120002",
+           "2024-03-07 09:09:53,5000.00,10700.00,出,6222000000000000456,张测试,交易卡号6222000000000000456撤单,人民币,成功,41120003",
+           "2024-03-09 10:00:00,100.00,10600.00,出,6222000000000000789,李测试,手续费,人民币,成功,41120004"]
+    company = ["2024-03-06 09:00:00,200.00,20000.00,进,6222000000000000789,李测试,收款,人民币,成功,31120001",
+               "2024-03-07 09:00:00,5000.00,15000.00,出,100000000022,测试乙商贸有限公司,手机转账 货款,人民币,成功,31120002",
+               "2024-03-10 09:00:00,300.00,14700.00,出,6222000000000000789,李测试,货款,人民币,成功,31120003"]
+    lines = [f",100000000022,{line}" for line in own] + ([] if alone else [f",100000000011,{line}" for line in company])
+    case = make_case()
+    _commit(client, case, preview(client, case, "\n".join([CANCELLED_HEADINGS, *lines, ""]).encode()))
+    numbers = {row["trade_no"] for row in db.q_raw("select trade_no from effective_flows where case_id=?", [case])}
+    assert {"41120001", "41120003", "41120004"} <= numbers and numbers & {"41120002", "31120002"}
+    asked = db.q_raw("select details_json from import_records where case_id=? and contains(details_json,'41120003') and contains(details_json,'possible_reversal_reason')", [case])
+    assert asked
