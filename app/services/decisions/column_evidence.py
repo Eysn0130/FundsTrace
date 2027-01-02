@@ -22,7 +22,7 @@ from . import second_book
 from .evidence_lines import AGAINST, FOR, HEADING, ROWS, UNKNOWN, Line
 
 # Short: a calibration entry names the whole question in 256 characters.
-VERSION = f"cols-v3|{evidence_lines.VERSION}"
+VERSION = f"cols-v4|{evidence_lines.VERSION}"
 # The codes a line may carry.
 PARTY_CODES = ("BOOKS", "WAYS", "NAMES", "PAIRS", "OWN", "ALONE", "COMPANION", "REST")
 USE_CODES = ("FITS", "BALANCE", "DAYS", "ONLY")
@@ -345,7 +345,9 @@ def use_lines(case_id, region, field, column, profile):
         named = "、".join(f"第{n}列" for n in open_[:6]) + (f"等{len(open_)}列" if len(open_) > 6 else "")
         lines.append(Line("ONLY", UNKNOWN, f"{named}也可能是这种用途，还没有排除。", (column, *open_), numbers={"open": len(open_)}))
     elif check.exclusions or any(fact.kind == "rival_none" for fact in check.facts):
-        lines.append(Line("ONLY", FOR, "表里别的列都不是这种用途。", (column,)))
+        # Nearly any column of words finds no rival, a wrong one too: as support it would lend the use weight.
+        lines.append(Line("ONLY", UNKNOWN, "表里别的列都不是这种用途；文字列大多如此，说明不了这一列就是。", (column,)) if field in import_assessed._TEXT
+                     else Line("ONLY", FOR, "表里别的列都不是这种用途。", (column,)))
     if not lines:
         lines.append(Line("FITS", UNKNOWN, "这一列现在核对不了这种用途。", (column,)))
     return tuple(lines)

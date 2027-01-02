@@ -5,7 +5,7 @@ import pytest
 
 from app import analysis_snapshot, db
 from app.services import official_review_wire as wire, tracing
-from app.services.decisions import evidence_trace, procedures, queue, registry, trace_counterparty
+from app.services.decisions import evidence_trace, investigate, procedures, queue, registry, trace_counterparty
 from app.services.desktop_model_trial import Choice
 from test_decisions_review import runtime  # noqa: F401
 from test_official_review_tools import agent_review, calls, gate
@@ -371,19 +371,22 @@ def test_only_delivered_role_cells_allow_one_clean_hand_in(client, make_case, lo
                 "function": {"name": "mcp__fundstrace__submit_verdict", "arguments": json.dumps(proposal)}}
         mixed = gate._stream(gate._chunk({"role": "assistant", "content": "SYN early text"}),
                              gate._chunk({"tool_calls": [turn]}), gate._chunk({}, "tool_calls"), gate._USAGE, "[DONE]")
-        return agent_review(runtime, [calls(name, params, "first"), mixed, gate.says(proposal)], prompt, *args, **kwargs)
+        # Without an original the early hand-in comes back once, so there is one more turn.
+        again = [] if name == "original_role_cells" else [gate.says(proposal)]
+        return agent_review(runtime, [calls(name, params, "first"), mixed, gate.says(proposal), *again], prompt, *args, **kwargs)
 
     runtime.review_counterparty = review_step
     assert trace(client, cid, anchor, x=1)["picked_ids"] == []
     record, counts = _attempt(client, cid, anchor)
     assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
     original = name == "original_role_cells"
-    assert len(investigation) == (3 if original else 2)
+    assert len(investigation) == (3 if original else 4)
     if original:
         assert record["outcome"] == "undecided"
         assert counts["review_terminal_matched"] == counts["review_cited"] == 1
         assert investigation[1]["messages"] == investigation[2]["messages"]
         assert "tools" not in investigation[2] and "json_schema" in investigation[2]
     else:
+        assert investigation[2]["messages"][-1]["content"] == investigate.HANDED_BACK["read_first"]
         assert (record["outcome"], record["reason"]) == ("failed", "investigation_unserved")
         assert not counts.get("review_terminal_matched") and not counts.get("review_cited")

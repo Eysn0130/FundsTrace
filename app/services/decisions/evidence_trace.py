@@ -32,7 +32,8 @@ from .evidence_pair import (MAX_ITEMS, ArgumentError, _ENDS, _fit, _heading, _li
 # v13: two records' original cells side by side; the other end's and same-amount lookups name the range they searched.
 # v14: a remark, a name or a file's name is shown only to a question that is about it, and then as quoted data
 # (`shown_text`); an account or a serial is shown where it is one written number.
-VERSION = "evidence-trace-v14"
+# v15: such a text that is one whole business word is written as that word (`shown_text.business`), never cited.
+VERSION = "evidence-trace-v15"
 # How far from a record's written day the other end's own ledger is searched for its mirror row (calendar days
 # either way). The tool shows, and the program's check of a written counterparty must use, this one horizon, so the
 # model never reads "none found" where the check would find one (v4: was one day).
@@ -245,15 +246,17 @@ def _cells(case_id, record):
 
 def _cell(value, uses=()):
     """One original cell as the question may see it: a number of an account or card column as written, a
-    name only where the question is about names (`shown_text.about`), any other text as its marker."""
+    name only where the question is about names (`shown_text.about`), one whole business word as that word, any other
+    text as its marker."""
     if value is None or value == "":
         return "缺格" if value is None else "空"
     shown = shown_text.by_use(value, uses, evidence=shown_text.evidence(), options=shown_text.options())[0]
-    return _show(value) if shown == value else shown
+    word = shown_text.business(value, shown, shown_text.options())
+    return _show(value) if shown == value else _show(word) if word != shown else shown
 
 
 def _told(value, uses):
-    """Whether `_cell` shows the cell's own text."""
+    """Whether the cell's own text is read. A business word `_cell` writes is a lead and does not count."""
     return value not in (None, "") and shown_text.by_use(
         value, uses, evidence=shown_text.evidence(), options=shown_text.options())[0] == value
 

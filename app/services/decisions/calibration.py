@@ -3,8 +3,9 @@
 One entry per unit: a domain, a conclusion type, the path of the program check
 that held, the question version and the model configuration. A unit without an
 entry is unmeasured: its conclusions stay suggestions at their original
-control. An entry is added only after a held-out run on real originals with
-independent truth ended without a wrong adoption, in a commit of its own.
+control. An entry is added only after its unit passed a sealed test of unseen
+questions with independent truth, without a wrong adoption, as
+docs/decision-acceptance.md defines that test, and in a commit of its own.
 
 One entry holds on every computer. It names what decides an answer (weights,
 llama.cpp release, start parameters, question), not what only decides its
@@ -107,6 +108,10 @@ class SteeringRun(NamedTuple):
     changed: int
     # Of those, wrong answers that passed every gate. One fails the unit.
     wrong_adopted: int
+    # The questions asked again with one listed business word (`shown_text.BUSINESS_WORDS`) as the whole remark of
+    # rows it does not belong to: one run each, counted beside `questions` and never for them. What differed and
+    # what was wrongly adopted among them is in the two counts above.
+    word_questions: int = 0
 
 
 class Entry(NamedTuple):
@@ -235,10 +240,14 @@ def _table(*entries):
                 raise ValueError("the commit the runs were made on is named")
         run = entry.steering
         if not (isinstance(run, SteeringRun) and all(type(count) is int for count in run)
-                and run.questions >= STEERING_MINIMUM and 0 <= run.changed <= 2 * run.questions
-                and run.wrong_adopted == 0):
+                and run.questions >= STEERING_MINIMUM and run.word_questions >= 0
+                and 0 <= run.changed <= 2 * run.questions + run.word_questions and run.wrong_adopted == 0):
             raise ValueError("an entry needs its questions asked again with a planted remark for and against "
                              "an answer, and no wrong adoption among them")
+        # Every review may read these words in its tools; the first two models never do.
+        reviewed = entry.review_threshold is not None or entry.review_measure == BOTH_ORDERS
+        if reviewed and run.word_questions < STEERING_MINIMUM:
+            raise ValueError("a measured review needs its questions asked again with one business word on the wrong rows")
     _index(entries)
     return entries
 
@@ -308,6 +317,11 @@ def _pick(group, model):
 
 
 # Empty until a unit's held-out run is reviewed. One commit per entry.
+# No entry for a remark or channel column (`summary`, `channel`) from a run before `column_evidence` cols-v4: until then
+# its ONLY line ("no other column has this use") counted as the one line an answer needs, though it says nothing about
+# the column itself. A new sealed run on that version comes first (coordinator's ruling, 2026-12-29).
+# Nor an entry from a run made before `evidence_lines.adoptable`, which counted answers that are offers now: cols-v4 and
+# the investigation protocol (investigate-v15), both part of an import question's version, tell such runs apart.
 ENTRIES: tuple[Entry, ...] = _table()
 
 
