@@ -9,6 +9,9 @@ statements stay as they are. The macros that compute chosen records alone (``sco
 The tables hold the snapshot's rows and go with its connection: nothing is written to the case, shared with
 another reader or kept for the next one.
 """
+import re
+from contextlib import contextmanager, suppress
+
 import duckdb
 
 from . import db
@@ -68,3 +71,123 @@ def selected(source, params):
         name = f"selected_flows_{len(kept)}"
         db.snapshot_table(name, source, params)
     return f"select * from {name}", []
+
+
+# The relations a rebuild reads again and again, as ``db.case_flows`` and its like write them for one case.
+_ASKED = ("case_effective_flows", "case_source_effective_flows", "case_uncancelled_flows")
+_NAME = re.compile(r"[a-z_]\w*", re.I)
+_READS = re.compile(r"\s*(?:select|values|explain|set|pragma)\b", re.I)
+_WRITES = re.compile(r"\s*(?:insert\s+(?:or\s+\w+\s+)?into|update|delete\s+from|drop\s+table(?:\s+if\s+exists)?"
+                     r"|create\s+(?:or\s+replace\s+)?(?:temp(?:orary)?\s+)?table(?:\s+if\s+not\s+exists)?)\s+"
+                     r"(?:(?:temp|main)\.)?([a-z_]\w*)(?![\w.\"])", re.I)
+_CHANGES = re.compile(r"\b(?:insert|update|delete|merge)\b", re.I)
+# Nothing but reading passes by ``Kept`` unseen.
+_HARMLESS = frozenset(("extract_statements", "description", "fetchall", "fetchone", "fetchmany", "fetch_df_chunk", "fetchdf",
+                       "df", "interrupt"))
+# The tests compare every kept table with its view before it goes (tests/conftest.py).
+verify = False
+
+
+@contextmanager
+def kept_for_rebuild(case_id):
+    """Within one rebuild of a small case, in the caller's transaction, read its resolved rows once between two writes.
+
+    Preparing a statement over these views takes most of its time, whatever the case holds, and a rebuild asks them
+    hundreds of times. ``Kept`` stands for the shared connection until the block ends, and nothing of it lasts longer."""
+    state = db._transaction_state
+    if (getattr(state, "kept", None) is not None or db.in_read_snapshot() or not getattr(state, "depth", 0)
+            or getattr(state, "as_written", None) is not None):
+        yield
+        return
+    connection = db.con()
+    [(records,)] = connection.execute("select count(*) from flows where case_id=?", [case_id]).fetchall()
+    if not 0 < records <= MOST_RECORDS:
+        yield
+        return
+    kept = state.kept = Kept(connection, case_id)
+    try:
+        yield
+    except BaseException:
+        # The transaction ends with the failure and takes the tables with it, unless a caller goes on in it.
+        state.kept = None
+        with suppress(duckdb.Error):
+            kept.forget(check=False)
+        raise
+    state.kept = None
+    kept.forget()
+
+
+class Kept:
+    """The shared connection, for the thread of one rebuild.
+
+    A query that names a relation of ``_ASKED`` for this very case reads a temporary table of its rows. Every
+    statement of the rebuild passes here, so the one rule stands here too: before a statement writes to a table that
+    a kept relation is computed from, that relation goes; before one this cannot read, all go."""
+
+    def __init__(self, connection, case_id):
+        self._shared = connection
+        self._tables = {}
+        self._inputs = None
+        self._asked = re.compile(rf"\b({'|'.join(_ASKED)})\({int(case_id)}\)")
+
+    def __getattr__(self, name):
+        if name not in _HARMLESS:
+            self.forget()
+        return getattr(self._shared, name)
+
+    def execute(self, sql, *parameters):
+        if not isinstance(sql, str) or ";" in sql.rstrip().rstrip(";"):
+            self.forget()
+            return self._shared.execute(sql, *parameters)
+        if not _READS.match(sql) and not (sql.lstrip()[:4].lower() == "with" and not _CHANGES.search(sql)):
+            written = _WRITES.match(sql)
+            self.forget(written[1].lower() if written else None)
+        return self._shared.execute(self._asked.sub(self._table, sql), *parameters)
+
+    def executemany(self, sql, *parameters):
+        written = _WRITES.match(sql)
+        self.forget(written[1].lower() if written else None)
+        return self._shared.executemany(sql, *parameters)
+
+    def _table(self, asked):
+        relation, name = asked[0], f"kept_{asked[1]}"
+        if relation not in self._tables:
+            self._shared.execute(f"create or replace temp table {name} as select * from {relation}")
+            self._tables[relation] = name
+        return f"temp.{name}"
+
+    def forget(self, written=None, *, check=True):
+        """Drop what is computed from the table ``written``, or everything."""
+        for relation, name in list(self._tables.items()):
+            if written is not None and written not in self._read(relation.partition("(")[0]):
+                continue
+            del self._tables[relation]
+            if check and verify:
+                [(wrong,)] = self._shared.execute(
+                    f"select count(*) from ((from temp.{name} except all from {relation}) union all"
+                    f" (from {relation} except all from temp.{name}))").fetchall()
+                assert not wrong, f"{relation} changed under a kept table: {wrong} rows; now written: {written}"
+            self._shared.execute(f"drop table temp.{name}")
+
+    def _read(self, relation):
+        """Every stored table whose name occurs in the definition of ``relation``, or of a view or macro it names."""
+        if self._inputs is None:
+            stored = {name.lower() for name, in self._shared.execute("select table_name from duckdb_tables()").fetchall()}
+            defined = {}
+            for name, text in self._shared.execute(
+                    "select view_name,sql from duckdb_views() where not internal union all"
+                    " select function_name,macro_definition from duckdb_functions() where not internal"
+                    " and macro_definition is not null").fetchall():
+                defined.setdefault(name.lower(), set()).update(word.lower() for word in _NAME.findall(text))
+            self._inputs = (stored, defined, {})
+        stored, defined, known = self._inputs
+        if relation not in known:
+            found, waiting = set(), [relation]
+            while waiting:
+                name = waiting.pop()
+                if name not in found:
+                    found.add(name)
+                    waiting.extend(defined.get(name, ()))
+            # A name that is neither is a column or a word; one that is only a view is written through its tables.
+            known[relation] = found & stored
+        return known[relation]
