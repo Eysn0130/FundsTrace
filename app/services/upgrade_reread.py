@@ -450,6 +450,8 @@ from .cases import ServiceError
 #      of that currency in its region is contradicted and the book shows
 #      no step. Structure v39 preserves a minute with an explicit offset,
 #      and reads 交易时间戳 and its kin before the posting day beside them.
+#      A dash under 业务时刻 is a clock not written: 系统时刻 beside it gives
+#      no time in its place, and the payments keep their day.
 #      unit-statement-reading-v11 takes no currency from the letters of a
 #      customer's or a voucher's number. A column no rule knows holds no row
 #      whose own currency column names its currency.

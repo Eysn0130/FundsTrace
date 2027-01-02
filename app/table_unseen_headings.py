@@ -491,18 +491,26 @@ def _figures_are_clocks(parser, rows, index, texts, found):
         all(any(len(text) > 4 and parser._spells_this_day(text, day, 9) for day in days) for text, days in written))
 
 
-def _clock_columns(parser, rows, headers, found, *, hours=()):
+_NO_CLOCK = re.compile(r"[-—–－_/\\]+|无|無|空|n/?a|null|\\N", re.I)
+
+
+def _clock_columns(parser, rows, headers, found, *, hours=(), unsaid=False):
     """The columns whose every written cell in these rows is a clock.
 
     Figures alone never make one: 100000.00 is 10:00:00 as a workbook may write it, and a credit line. Their heading
     must name a time, or another cell of the column write its clock with a colon. A column read as anything but a time
-    is none."""
+    is none. With ``unsaid`` a cell that says there is no clock (-, 无) counts as an empty one, and a column of such cells
+    alone is one of clocks where its heading names one."""
     placed = {item["index"] for field, items in found.items() if field not in ("trade_time", "time_part") for item in items if "index" in item}
     clocks = []
     for index, header in enumerate(headers):
         if index in placed:
             continue
-        texts = [text for row in rows if row and index < len(row) and (text := parser._text(row[index]).strip())]
+        texts = [text for row in rows if row and index < len(row) and (text := parser._text(row[index]).strip())
+                 and not (unsaid and _NO_CLOCK.fullmatch(text))]
+        if unsaid and not texts and _NAMES_CLOCK.search(parser._norm(parser._text(header))) and any(
+                row and index < len(row) and parser._text(row[index]).strip() for row in rows):
+            clocks.append(index)
         if not texts or not all(_COLON_CLOCK.fullmatch(parser._plain_stamp(text)) or _bare_clock(parser, text)
                                 or index in hours and parser.table_time_formats.printed_hour(text) is not None for text in texts) or any(
                 text.isdigit() for text in texts) and not _figures_are_clocks(parser, rows, index, texts, found):
@@ -625,7 +633,8 @@ def pair_clock(parser, headers, profile, found, region_rows, dated):
     _late_day(parser, headers, profile, found, ahead)
     items = found["trade_time"]
     rows = dated()
-    clocks = _clock_columns(parser, rows, headers, found, hours=hours)
+    # Two clocks of one table stay two where a row writes "-" under one of them: the other is not taken for it.
+    clocks = _clock_columns(parser, rows, headers, found, hours=hours, unsaid=parser.table_structure_reading.clocks_left_out())
     names = [parser._norm(parser._text(header)) for header in headers]
     # The clock of a day bears its name (清算时间 beside 清算日期), or one a payment's own clock bears.
     stems = {_stem(names[item["index"]]) for item in items if item["index"] not in clocks and item["index"] < len(names)} - {""}
@@ -633,6 +642,8 @@ def pair_clock(parser, headers, profile, found, region_rows, dated):
     if len(clocks) != 1:
         return
     [clock] = clocks
+    if any(re.fullmatch(r"\\N", parser._text(row[clock]).strip(), re.I) for row in rows if row and clock < len(row)):
+        return  # As a clock this cell would withhold its row.
     if any(item["index"] != clock for item in found.get("time_part", ())):
         return  # Another column is read as a clock too: where the two contradict each other the row waits.
     own = next((item for field in ("trade_time", "time_part") for item in found.get(field, ()) if item["index"] == clock), {})

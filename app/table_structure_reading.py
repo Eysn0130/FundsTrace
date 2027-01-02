@@ -396,6 +396,11 @@ def payment_time_first():
     return _since(39)
 
 
+def clocks_left_out():
+    """A dash under a column of clocks (业务时刻) is a clock not written, and the column stays one of clocks."""
+    return _since(39)
+
+
 def strict_clock_boundaries():
     """Reject ambiguous date splits and partial zones in the v38 reader."""
     return VERSION >= 38 and _since(38)
