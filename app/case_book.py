@@ -17,7 +17,7 @@ import duckdb
 
 from . import db
 
-# Beyond this a copy costs more memory than the preparation costs time.
+# A page's copy: beyond this it costs more memory than the preparation costs time. (A rebuild goes by its room, ``kept``.)
 MOST_RECORDS = 20_000
 # A transaction's card asks 170 to 300 times: a second for the copy of so many records saves it eight.
 CARD_RECORDS = 100_000
@@ -92,6 +92,8 @@ _HARMLESS = frozenset(("extract_statements", "description", "fetchall", "fetchon
 # The engine frees the blocks of a dropped table only when the outer transaction ends, and a re-read rebuilds once for
 # every file in one: beyond this part of its limit the views are read.
 _SHARE = 16
+_WORTHWHILE = 3
+_TEXTS = "summary,channel,trade_no,payer_name,payer_account,payer_bank,payee_name,payee_account,payee_bank,self_account,self_name"
 # The tests compare every kept table with its view before it goes (tests/conftest.py).
 verify = False
 
@@ -107,21 +109,25 @@ def kept_for_rebuild(rebuild):
 
 @contextmanager
 def kept(case_id):
-    """Within one rebuild of a small case, in the caller's transaction, read its resolved rows once between two writes.
+    """Within one rebuild of a case, in the caller's transaction, read its resolved rows once between two writes.
 
     Preparing a statement over these views takes most of its time, whatever the case holds, and a rebuild asks them
-    hundreds of times. ``Kept`` stands for the shared connection until the block ends, and nothing of it lasts longer."""
+    hundreds of times; of 100,000 records it takes as long again to compute them. ``Kept`` stands for the shared
+    connection until the block ends, and nothing of it lasts longer. A case too large for its room (``Kept._room``)
+    reads the views."""
     state = db._transaction_state
     if (getattr(state, "kept", None) is not None or db.in_read_snapshot() or not getattr(state, "depth", 0)
             or getattr(state, "as_written", None) is not None):
         yield
         return
     connection = db.con()
-    [(records,)] = connection.execute("select count(*) from flows where case_id=?", [case_id]).fetchall()
-    if not 0 < records <= MOST_RECORDS:
+    # Measured of the widest relation: the texts, as long as they are, and some 440 bytes a record beside them.
+    [(size,)] = connection.execute(f"""select count(*)*440+coalesce(sum(strlen(concat({_TEXTS}))),0)
+        from flows where case_id=?""", [case_id]).fetchall()
+    if not size:
         yield
         return
-    rows = state.kept = Kept(connection, case_id, records)
+    rows = state.kept = Kept(connection, case_id, int(size))
     try:
         yield
     except BaseException:
@@ -142,10 +148,10 @@ class Kept:
     that a kept relation is computed from, that relation goes, and the statement itself reads it as it is defined;
     before one this cannot read, all go."""
 
-    def __init__(self, connection, case_id, records):
+    def __init__(self, connection, case_id, size):
         self._shared = connection
-        self._case, self._records = int(case_id), records
-        self._full = False
+        self._case, self._size = int(case_id), size  # Bytes of one table, at most.
+        self._full = self._begun = False
         self._tables = {}
         self._inputs = None
         self._compared = set()
@@ -204,11 +210,14 @@ class Kept:
         return f"temp.{name}"
 
     def _room(self):
-        """Whether one more table stays within ``_SHARE``, with what dropped ones still hold."""
+        """Whether one more table stays within ``_SHARE``, with what dropped ones still hold; at first, several more:
+        a single one goes at the next write, before anything reads it again."""
         if not self._full:
             [(held,)] = self._shared.execute("""select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()
                 where tag='IN_MEMORY_TABLE'""").fetchall()
-            self._full = held + self._records * 512 > db.memory_bytes(db._limit_text(self._shared)) // _SHARE
+            wanted = self._size * (1 if self._begun else _WORTHWHILE)
+            self._full = held + wanted > db.memory_bytes(db._limit_text(self._shared)) // _SHARE
+            self._begun = True
         return not self._full
 
     def close(self, *, check=True):
