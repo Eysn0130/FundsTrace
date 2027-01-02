@@ -211,7 +211,7 @@ def _question(patch, replay, case=7, ticket=None):
     patch.setattr(role, "prepare", original)
     patch.setattr(lookup, "bind", lambda cid: SimpleNamespace(head="synthetic", case=cid))
     database = case_database_review.for_question(scope, replay.active)
-    patch.setattr(case_database_review, "for_question", lambda *_: {k: stub(k, t) for k, t in database.items()})
+    patch.setattr(case_database_review, "for_question", lambda *_, **__: {k: stub(k, t) for k, t in database.items()})
     tools = {k: stub(k, t) for k, t in evidence_trace.COUNTERPARTY_TOOLS.items()}
     tools[_ROLE] = role._role_cells(prepared, replay.active)
 
