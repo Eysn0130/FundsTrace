@@ -6630,6 +6630,92 @@ def _balance_beside_posting(row, candidates, columns):
     return balance is not None and _movement(row, candidates)[0] in (balance, -balance)
 
 
+_BESIDE_A_BALANCE = ("trade_time", "time_part", "self_account", "self_card", "self_name", "self_bank", "currency", "summary", "balance")
+
+
+def _balance_alone(row, candidates):
+    """(balance, whether a word says so, whether no other word stands there, whether it names a balance or a page) of a
+    line that writes a balance and no amount, flag, party, number or anything else of a payment, else None."""
+    items = candidates.get("balance", ())
+    if len(items) != 1 or (balance := _money(_value(row, items[0]), items[0])[0]) is None:
+        return None
+    money = {item.get("index") for field in _FOOTER_MONEY_FIELDS for item in candidates.get(field, ())}
+    beside = {item.get("index") for field in _BESIDE_A_BALANCE for item in candidates.get(field, ())}
+    telling = {item.get("index") for item in candidates.get("summary", ())}
+    word, other, named = False, False, False
+    for column, cell in enumerate(row):
+        if column == items[0]["index"] or not (text := _text(cell)) or _no_entry(text) and column not in money:
+            continue
+        kind = table_row_doubts.line_kind(text) if column not in money else None
+        named = named or kind is not None
+        if kind == "balance" or kind is None and column in telling and table_row_doubts.names_balance(text):
+            word = True
+        elif column not in beside or column in money:
+            return None
+        elif column in telling and kind != "carried":
+            other = True
+    return balance, word, not other, named or word
+
+
+def _states_a_balance(row, index, candidates, rows, header_row, region_header):
+    """What to ask of a line that writes only a balance (承前余额, 本页余额), None where it is no such line.
+
+    It never closes by itself: a lost payment and its lost return leave the balance as it was. The question says what the
+    balances show. The line goes on from its neighbours where its balance is the one the payment before it ended with, and
+    the next one goes on from it, or, at the end of its book, that payment itself goes on from the one before. On a first line
+    the next payment must go on from it and a word must name a balance. A line with a time that names no balance and does
+    not go on so is a payment without its amount (``row_amounts`` asks for it): None."""
+    if not (alone := _balance_alone(row, candidates)):
+        return None
+    balance, word, plain, named = alone
+    asks = named or _row_time(row, candidates) is None
+    if not plain:
+        return table_row_doubts.BALANCE_UNTOLD if asks else None
+    item, ledger = candidates["balance"][0], _own_ledger(row, candidates)
+
+    def payments(places, several):
+        """The next payments of the book that way, and whether the book ends behind them (None: it cannot be told)."""
+        found = []
+        for passed, at in enumerate(places):
+            line = rows[at - 1]
+            if passed > 40 or len(found) == several:
+                return found, None
+            if not line or not any(map(_cell_present, line)) or [_text(cell) for cell in line] == region_header:
+                continue
+            if beside := _balance_alone(line, candidates):
+                if not found and beside[0] != balance and not any(
+                        mine and theirs and mine != theirs for mine, theirs in zip(ledger, _own_ledger(line, candidates))):
+                    return found, None  # Another balance stands between.
+                continue
+            left = _money(_value(line, item), item)[0]
+            if _row_time(line, candidates) is None or not _movement(line, candidates)[0] or left is None:
+                return found, None
+            other = _own_ledger(line, candidates)
+            if any(mine and mine != theirs for mine, theirs in zip(ledger, other)) or found and other != found[0][2]:
+                # Another book begins: this one ends only where the line says whose it is.
+                return found, True if any(ledger) else None
+            found.append((left, _movement(line, candidates), other))
+        return found, True
+
+    def goes_on(before, later):
+        return _moves_by(later[0] - before, later[1])
+    above, below = payments(range(index - 1, header_row, -1), 2), payments(range(index + 1, len(rows) + 1), 2)
+    steps = set()
+    for (earlier, starts), (later, ends) in ((above, below), (below, above)):  # Oldest first, or newest first.
+        if len(earlier) > 1 and goes_on(earlier[1][0], earlier[0]) and earlier[0][0] != balance:
+            steps.add(balance - earlier[0][0])
+        if earlier and later and earlier[0][2] != later[0][2]:
+            continue
+        if earlier and earlier[0][0] == balance and (
+                goes_on(balance, later[0]) if later else ends and len(earlier) > 1 and goes_on(earlier[1][0], earlier[0])):
+            return table_row_doubts.BALANCE_GOES_ON
+        if word and not earlier and starts and later and goes_on(balance, later[0]):
+            return table_row_doubts.BALANCE_GOES_ON
+    if not asks:
+        return None
+    return table_row_doubts.BALANCE_MOVED.format(abs(steps.pop())) if len(steps) == 1 else table_row_doubts.BALANCE_UNTOLD
+
+
 def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None, own=(),
                   *, posting_row=None):
     """Why a row that reads like a payment states only a balance, a sum or what was carried over; None where it counts.
@@ -23273,6 +23359,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             if result is not None or previous.get("disposition") == disposition:
                                 parsed_details["source_ledger_evidence"] = prior_ledger
                                 parsed_details.pop("own_card_beside", None)
+                balance_alone = (_states_a_balance(row, index, candidates, raw_rows, document["header_rows"][-1], region_header)
+                                 if structure and table_structure_reading.listed_notes() and result is None and disposition == "unresolved"
+                                 and reason in {"missing_amount", "missing_time", "invalid_time"} and document["header_rows"] else None)
                 own_side = parsed_details.pop("_resolved_own_side", "")
                 if sign_reading:
                     fact = parsed_details.pop(table_amount_sign.FACT, None)
@@ -23364,6 +23453,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                               else map(raw_rows.__getitem__, range(index, len(raw_rows))), region_header, last_entry.get("order"),
                                               own_names(document["header_rows"][0]) if own_account or not candidates.get("self_name") else (),
                                               posting_row=result)
+                if balance_alone:
+                    doubt = table_row_doubts.BALANCE_ALONE_MISSING if counts == "counted" else table_row_doubts.BALANCE_ALONE_OPEN.format(balance_alone)
                 if doubt in (table_row_doubts.LIKE_BALANCE_REASON, table_row_doubts.LIKE_OPENING_REASON):
                     balance_question = table_amount_sign.question(
                         {"counted", "not_counted"}, _question_cells(row, candidates), doubt, field="status")
@@ -23386,12 +23477,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         balance_question = None
                         if counts == "counted" and disposition == "accepted" and found[3].get(OPEN_STATUS):
                             asked_states.add(sheet["path"])   # The one question of its member is answered.
-                    if counts == "counted":
+                    if counts == "counted" and not balance_alone:  # Such a line has no amount to count with: it goes on waiting.
                         doubt = None
                         if stands[1] == "non_transaction" and not doubtful:
                             parsed_details[table_amount_sign.ANSWER_AGAINST] = table_status.AGAINST_COUNTED.format(
                                 found[3].get("reason") or REASONS[stands[2]])
-                    elif doubt or disposition in ("accepted", "unresolved") or reason == table_status.LIMIT_CHANGE:
+                    elif counts != "counted" and (doubt or disposition in ("accepted", "unresolved") or reason == table_status.LIMIT_CHANGE):
                         result, disposition, reason, own_side, doubt = None, "non_transaction", table_status.LEFT_OUT, "", None
                         parsed_details = {"financial_effect": "not_a_flow",
                                           "reason": table_status.LEFT_OUT_REASON,

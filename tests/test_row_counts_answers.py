@@ -280,3 +280,19 @@ def test_no_other_row_of_a_table_with_its_totals_moves(client, database, make_ca
             assert {at: item for at, item in after.items() if at != row} == {at: item for at, item in before.items() if at != row}
         _told(client, database, case, row, None)
     assert _journal(database, case) == before and _asks(before)
+
+
+@pytest.mark.parametrize("value,held", [("not_counted", ("non_transaction", table_status.LEFT_OUT)), ("counted", ("unresolved", "balance_line_pending"))])
+def test_a_line_that_states_only_a_balance_is_answered_either_way_and_never_booked(client, database, make_case, value, held):
+    case, _ = _import(client, make_case, CASES["status, a line that states only a balance"][0])
+    before = _journal(database, case)
+    assert _asks(before) == [3] and before[3][0] == "unresolved" and _amounts(client, case) == (["1150.00"], [])
+    _told(client, database, case, 3, value)
+    after = _journal(database, case)
+    assert after[3][:2] == held and after[3][3] is None and _amounts(client, case) == (["1150.00"], [])
+    assert {at: item for at, item in after.items() if at != 3} == {at: item for at, item in before.items() if at != 3}
+    assert _review(client, database, case)[3]["row_status"]["value"] == value
+    restored = _restore(client, _package(client, case))
+    assert restored.status_code == 200, restored.text
+    _told(client, database, case, 3, None)
+    assert _journal(database, case) == before
