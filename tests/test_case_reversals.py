@@ -407,14 +407,11 @@ def test_a_reversal_that_names_its_original_finds_it_months_before(client, make_
     assert _money_flows(client, cid) == LEFT[:1] + LEFT[2:]
 
 
-def test_one_half_that_nothing_proves_the_same_counts_with_a_dot(client, make_case):
-    """Neither a balance nor a number: the payment of another export may be the one taken back there."""
+def test_the_bare_print_of_one_half_leaves_with_the_pair(client, make_case):
+    """Neither a balance nor a number, and the other file holds no more such rows: it prints the payment taken back (ruling of 2027-01-02, fault 34)."""
     cid, bare = make_case("证明不了同一笔"), lambda rows: [[*row[:7], "", *row[8:10], ""] for row in rows]
     _load(client, cid, w=bare(WHOLE), a=bare([PAID]))
-    assert _money_flows(client, cid).count(("0000SYNA", "0000SYNB", "300.00")) == 1
-    [edge] = [edge for edge in _edges(client, cid) if edge.get("possible_reversal")]
-    assert edge["possible_reversal"]["count"] == 1 and source_ledger.reversal_counts(int(cid))["possible_reversal"] == 1
-    assert "待判定" in source_ledger.direction_question_note(int(cid), int(edge["possible_reversal"]["ids"][0]))
+    assert ("0000SYNA", "0000SYNB", "300.00") not in _money_flows(client, cid) and _dots(client, cid) == 0
 
 
 @pytest.mark.parametrize("way,amount,balance", (("出", "-300.00", "18500.00"), ("出", "-300.00", ""), ("出", "300.00", "18500.00"),
@@ -499,10 +496,10 @@ def _bare(rows, day=False):
 
 
 @pytest.mark.parametrize("whole,part,dots", (
-    (_bare(TWICE, True), _bare(TWICE[4:], True), 2), (TWICE, _bare(TWICE[4:], True), 1),
+    (_bare(TWICE, True), _bare(TWICE[4:], True), 1), (TWICE, _bare(TWICE[4:], True), 0),
     (TWICE, [[row[0][:10], *row[1:]] for row in TWICE[4:]], 0)))
 def test_a_reversal_another_file_repeats_takes_no_earlier_payment(client, make_case, whole, part, dots):
-    """The payment of the 7th is genuine; where nothing proves the repeated row the same, it counts with a dot.
+    """The payment of the 7th is genuine. The repeated 冲正 is a print wherever its file holds no more such rows (ruling of 2027-01-02, fault 34).
     Without balance and number the 冲正 may also mean the payment of the 7th, which counts and is asked."""
     cid = make_case("只重复冲正行")
     _load(client, cid, w=whole, part=part)
@@ -558,9 +555,10 @@ def test_a_half_the_strict_pairing_holds_is_known_in_another_file(client, make_c
 @pytest.mark.parametrize("order", list(itertools.permutations(("said", "bare"))))
 @pytest.mark.parametrize("strict", [True, False], ids=["strict-pair", "read-pair"])
 @pytest.mark.parametrize("change,counted,dots", [
-    ({}, 0, 0), ({"余额": ""}, 1, 1),  # Alike as far as both write: not proved, asked.
+    ({}, 0, 0), ({"余额": ""}, 0, 0),  # Alike as far as both write, and no more such rows: a print (ruling of 2027-01-02, fault 34).
     ({"交易流水号": ""}, 0, 0),  # One second, balance, way and other party prove the row without its number (fault 20).
-    ({"交易流水号": "N9"}, 1, 0), ({"余额": "8.00"}, 1, 0), ({"交易时间": "2026-01-10 10:06:01"}, 1, 0)])
+    ({"交易流水号": "N9"}, 0, 0),  # In one second one field may differ.
+    ({"余额": "8.00"}, 1, 0), ({"交易时间": "2026-01-10 10:06:01"}, 1, 0)])
 def test_a_reversal_another_file_prints_without_its_wording(client, make_case, order, strict, change, counted, dots):
     """One file says 冲正 and holds the pair; another prints the same two rows, the second with a blank summary.
     With one moment, number, amount and balance it is that very row; the order of import decides nothing."""

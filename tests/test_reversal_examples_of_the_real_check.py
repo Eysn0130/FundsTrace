@@ -153,3 +153,44 @@ def test_only_a_number_of_these_two_ties_a_payment_of_nobody_to_another_party(cl
         _commit(client, case, preview(client, case, "\n".join([CANCELLED_HEADINGS, *lines, ""]).encode()))
     counted = db.q_raw("select count(*) n from effective_flows where case_id=? and amount=300", [case])[0]["n"]
     assert counted == (0 if leaves else 2)
+
+
+@pytest.mark.parametrize("files", ("one", "payments first", "returns first"))
+def test_of_three_equal_payments_the_two_whose_text_the_returns_repeat_leave(client, make_case, files):
+    """Table 2.7: the third names another terminal and stands nearest to both returns."""
+    head = CANCELLED_HEADINGS.replace("摘要说明,", "摘要说明,交易类型,")
+    shop, other = "C0012345-100200300400500-测试便利店门店有限责任公司", "C0098345-100200300400500-测试便利店门店有限责任公司"
+
+    def line(clock, amount, left, way, text, kind, number, party=","):
+        return f",100000000022,2024-03-{clock},{amount},{left},{way},{party},{text},{kind},人民币,成功,{number}"
+    first = line("05 09:00:00", "9000.00", "10000.00", "进", "收款", "转账", "41120001", "6222000000000000789,李测试")
+    paid = [line("06 10:00:00", "500.00", "9500.00", "出", shop, "POS消费", "41230002"), line("06 10:00:29", "500.00", "9000.00", "出", shop, "POS消费", "41340003"),
+            line("06 10:01:01", "500.00", "8500.00", "出", other, "POS消费", "41450004")]
+    back = [line("06 10:01:18", "500.00", "9000.00", "出", shop, "冲正", "41560005"), line("06 10:05:11", "500.00", "9500.00", "出", shop, "冲正", "41670006"),
+            line("07 09:00:00", "100.00", "9400.00", "出", "转账", "转账", "41780007", "6222000000000000789,李测试")]
+    case = make_case()
+    for lines in {"one": [[first, *paid, *back]], "payments first": [[first, *paid], back], "returns first": [back, [first, *paid]]}[files]:
+        _commit(client, case, preview(client, case, "\n".join([head, *lines, ""]).encode()))
+    assert [row["summary"][:8] for row in db.q_raw("select summary from effective_flows where case_id=? and amount=500", [case])] == ["C0098345"]
+
+
+@pytest.mark.parametrize("swapped", (False, True))
+@pytest.mark.parametrize("half", (0, 1))
+@pytest.mark.parametrize("field,value", ((2, "minute"), (11, "K20240307999")))
+def test_a_second_print_of_a_pair_the_case_makes_leaves_with_it(client, make_case, field, value, half, swapped):
+    """The payment names nobody, so only the whole case takes it back. The print written to the minute, or under another number, is
+    no third posting under the number and no half left behind."""
+    before, pair = _named_by_number("K20240307118")
+    cells = pair[half].split(",")
+    cells[field] = cells[field][:-2] + "00" if value == "minute" else value
+    pair = [line.replace("09:00:00", "09:00:07").replace("09:30:00", "09:30:08") for line in pair]
+    if value == "minute":
+        cells[field] = ("2024-03-07 09:00:00", "2024-03-07 09:30:00")[half]
+    else:
+        cells[2] = ("2024-03-07 09:00:07", "2024-03-07 09:30:08")[half]
+    again = [*pair]
+    again[half] = ",".join(cells)
+    case, files = make_case(), [[*before, *pair], again]
+    for lines in files[::-1] if swapped else files:
+        _commit(client, case, preview(client, case, "\n".join([CANCELLED_HEADINGS, *lines, ""]).encode()))
+    assert not db.q_raw("select id from effective_flows where case_id=? and amount=300", [case])

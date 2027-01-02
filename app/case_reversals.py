@@ -98,7 +98,7 @@ def rebuild(case_id):
         return False
     # Whether a payment stands once or twice is still asked: until it is answered no reversal takes one of the two.
     # Not whether the two of one pair are one payment: that they are a payment and its return answers that.
-    waiting = _undecided(case_id, {flow_id for _, flow_id in found if flow_id}, prints, retries, [value[4] for value in found.values() if value[1]])
+    waiting = _undecided(case_id, {flow_id for _, flow_id in found if flow_id}, prints, retries, [(value[0], flow_id, value[4]) for (_, flow_id), value in found.items() if value[1]])
     # A written reversal that is proved none takes nothing: it says so beside that question too (2027-01-02).
     rows = [(*record, flow_id, *value[:4]) for (record, flow_id), value in found.items()
             if not value[4] & waiting or not value[1] and value[0] in ("mentioned", "reversal", "other_purpose")
@@ -1804,8 +1804,9 @@ def _borne_again(case_id, kept):
     again = set()
     for record, row in told.items():
         paid = partners.get((row["source_id"], row["partner"]))
-        pair = {key(each, Decimal(each["amount"]), each["time"]) for each in (row, paid) if each and each["amount"]}
-        if standing[row["number"]] - pair:
+        pair = [key(each, Decimal(each["amount"]), each["time"]) for each in (row, paid) if each and each["amount"]]
+        if any(not any(one[:2] == other[:2] and _one_moment(*({"time": at[2], "midnight": at[2][11:] == "00:00:00"} for at in (one, other)))
+                       for other in pair) for one in standing[row["number"]]):
             again.add(record)
     return again
 
@@ -1815,11 +1816,29 @@ def _tell_borne(case_id, books):
     asked = [fact for facts in books.values() for fact in facts if (fact.get("uncertain_word") or fact["offset"] or fact["reversal"] and sign._plain_party(fact)) and not sign.placeholder_number(fact["number"])]
     if not asked:
         return
-    borne = {row["number"]: row["n"] for row in db.q_raw("""select trade_no number,count(distinct coalesce(s.kept_id,f.id)) n from flows f
-        left join same_side_folds s on s.case_id=f.case_id and s.flow_id=f.id
-        where f.case_id=? and trade_no in (select unnest(?::varchar[])) group by trade_no""", [case_id, sorted({fact["number"] for fact in asked})])}
+    numbers = {fact["number"] for fact in asked}
+    # The prints of one posting first (``_prints_of_held``): another file may write it to the minute, or without its balance.
+    postings, seen = defaultdict(list), defaultdict(set)
+    for book, facts in books.items():
+        for fact in sorted((fact for fact in facts if fact["number"] in numbers and fact["time"] and not fact["idle"]),
+                           key=lambda fact: (fact["midnight"], fact["time"][17:19] == "00", fact["time"], str(fact["record"]))):
+            ids, known = _flows(fact), postings[fact["number"]]
+            seen[fact["number"]] |= ids
+            place = next((place for place in known if place["ids"] & ids or place["book"] == (book, fact["currency"], fact["amount"])
+                          and not place["sources"] & fact["sources"] and all(_fits(row, fact) and _may_be_the_print(row, fact) for row in place["rows"])), None)
+            if place is None:
+                known.append(place := {"book": (book, fact["currency"], fact["amount"]), "sources": set(), "rows": [], "ids": set()})
+            place["sources"] |= fact["sources"]
+            place["rows"].append(fact)
+            place["ids"] |= ids
+    others = defaultdict(set)
+    for row in db.q_raw("""select f.trade_no number,f.id,coalesce(s.kept_id,f.id) kept from flows f
+            left join same_side_folds s on s.case_id=f.case_id and s.flow_id=f.id
+            where f.case_id=? and f.trade_no in (select unnest(?::varchar[]))""", [case_id, sorted(numbers)]):
+        if not {row["id"], row["kept"]} & seen[row["number"]]:
+            others[row["number"]].add(row["kept"])
     for fact in asked:
-        fact["borne_by"] = borne.get(fact["number"], 2)
+        fact["borne_by"] = len(postings[fact["number"]]) + len(others[fact["number"]])
 
 
 def _pairs(facts, *, case_id=None, unplaced=(), other_clocks=(), deferred=None):
@@ -1906,22 +1925,43 @@ def _pairs(facts, *, case_id=None, unplaced=(), other_clocks=(), deferred=None):
         if idle:
             left = [fact for fact in idle if ("", fact["row"]) not in never]
             paired.update(sign._undone(facts, left, dict.fromkeys((*paired, *answered)), lambda fact: ("", fact["row"]) not in unclear, owing))
+        # A pair that the files make only together has its prints like a held one: what another file writes of either half in fewer
+        # words, or to the minute, leaves with it (ruling of 2027-01-02, fault 34).
+        made = [fact for _, at in paired if not (fact := printed[at])["kept"] and not fact["idle"]
+                and not _answered(fact, printed[paired["", at]]) and not printed[paired["", at]]["kept"]]
+        unpaired = defaultdict(list)
+        for fact in facts if made else ():
+            if not fact["kept"] and ("", fact["row"]) not in paired:
+                unpaired[fact["time"][:10], fact["amount"]].append(fact)
+        copies_of, open_copies = _prints_of_held([(fact, set(fact["sources"])) for fact in sorted(made, key=lambda fact: not fact["reversal"])], unpaired, set()) if unpaired else ((), set())
+        of_row = defaultdict(list)
+        for posting, fact in copies_of:
+            of_row[posting["row"]].append(fact)
+        for fact in made:
+            if fact["record"] in open_copies and ("", fact["row"]) in paired:
+                other = printed[paired.pop(("", fact["row"]))]
+                del paired["", other["row"]]
+                back, paid = (fact, other) if sign._says(fact) else (other, fact)
+                doubts["", back["row"]] = paid["row"]
         for mark, value in sign._roles(printed, paired).items():
             fact, other = printed[mark[1]], printed[paired[mark]]
             # Two rows of one file were answered where that file was read.
             if not _answered(fact, other):
-                for row in fact["rows"]:
-                    found[row] = (value["role"], True, *other["record"], _flows(fact) | _flows(other))
+                alike = [fact, *of_row[fact["row"]]]
+                together = set().union(*map(_flows, (*alike, other, *of_row[other["row"]])))
+                for row in (row for one in alike for row in one["rows"]):
+                    found[row] = (value["role"], True, *other["record"], together)
+        spent = {fact["row"] for facts_of in of_row.values() for fact in facts_of}
         for mark, row in sign._named_beside(printed, paired, ledgers).items():
             # Counted, and asked about beside a reversal that took back a payment naming nobody.
             fact, other = printed[mark[1]], printed[row]
-            if not fact["kept"] and not (_answered(fact, other) and _answered(printed[paired["", row]], other)):
+            if not fact["kept"] and mark[1] not in spent and not (_answered(fact, other) and _answered(printed[paired["", row]], other)):
                 for record in fact["rows"]:
                     found.setdefault(record, ("possibly_reversed", False, *other["record"], _flows(fact)))
         for mark, row in rivals.items():
             # Counted, and asked about: its reversal took the nearest of several equal payments.
             fact, other = printed[mark[1]], printed[row]
-            if mark not in paired and ("", row) in paired and not fact["kept"] and not (
+            if mark not in paired and mark[1] not in spent and ("", row) in paired and not fact["kept"] and not (
                     _answered(fact, other) and _answered(printed[paired["", row]], other)):
                 for record in fact["rows"]:
                     found.setdefault(record, ("equal_beside", False, *other["record"], _flows(fact)))
@@ -1931,14 +1971,14 @@ def _pairs(facts, *, case_id=None, unplaced=(), other_clocks=(), deferred=None):
                 # The nearest that still counts may be what came back, and the row its 冲正 repeats a print of it.
                 # One whose currency another file named stands in that book, and is answered there.
                 here = here or set(map(id, facts))
-                free = [other for other in fact["rivals"] if id(other) in here and ("", other["row"]) not in paired and not other["kept"]]
+                free = [other for other in fact["rivals"] if id(other) in here and ("", other["row"]) not in paired and other["row"] not in spent and not other["kept"]]
                 near = max(free, key=lambda other: (other["time"], other["row"])) if free else None
                 for record in near["rows"] if near else ():
                     found.setdefault(record, ("possibly_reversed", False, *fact["record"], _flows(near)))
         for mark, row in doubts.items():
             # A 冲账 that only the party speaks against counts, and is asked about with the row it may take back.
             fact, other = printed[mark[1]], printed[row]
-            if mark not in paired and not fact["kept"] and not _answered(fact, other):
+            if mark not in paired and mark[1] not in spent and not fact["kept"] and not _answered(fact, other):
                 role = "other_purpose" if fact["reversal"] and sign.other_purpose(fact, other) else "reversal"
                 for row in fact["rows"]:
                     found[row] = (role, False, *other["record"], _flows(fact) | _flows(other))
@@ -2223,8 +2263,15 @@ def _undecided(case_id, flows, prints=None, retries=None, pairs=()):
         where case_id=? and judged is null and (left_id in (select unnest(?::bigint[])) or right_id in (select unnest(?::bigint[])))""",
         [case_id, ids, ids])] if ids else []
     if pairs and asked:
-        together = {tuple(sorted(pair)) for pair in pairs if len(pair) == 2}
-        asked = [pair for pair in asked if tuple(sorted(pair)) not in together]
+        # The flows of one pair, its prints among them, leave together, and a payment taken back is not one with the return of another:
+        # what is asked of two such is answered.
+        together, roles = defaultdict(set), defaultdict(set)
+        for number, (role, flow_id, pair) in enumerate(pairs):
+            roles[flow_id].add(role)
+            for member in pair:
+                together[member].add(number)
+        asked = [(left, right) for left, right in asked
+                 if not together[left] & together[right] and {*roles[left], *roles[right]} != {"reversal", "reversed"}]
     if not asked:
         return set()
     sources = defaultdict(set)

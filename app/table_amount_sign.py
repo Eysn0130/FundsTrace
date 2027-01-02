@@ -2216,13 +2216,16 @@ def _book(fact):
 def _names(back, original):
     """How a reversal that came back by its balance names one of several equal payments in its own text (ruling of 2027-01-02):
     (by its number, by its text). The bank may write the number behind others (冲正007311200001/… of 311200001): that chooses
-    between payments and proves none."""
+    between payments and proves none. The text stands behind the bank's word, or in a cell of its own beside it,
+    and the whole case keeps the text without the column that holds the word."""
     said = reversal_spelling.words(back.get("said") or "", later="strange" in back)
     number = _serial(original["number"])
-    cells = [re.sub(r"[\W_]", "", cell[head.end():]).casefold() for cell in said.split("；") if (head := _BANKS_WORD.match(cell))]
+    parts = [(_BANKS_WORD.match(cell), cell) for cell in said.split("；")]
+    cells = [re.sub(r"[\W_]", "", cell[head.end():]).casefold() for head, cell in parts if head]
+    beside = {re.sub(r"[\W_]", "", cell).casefold() for head, cell in parts if not head} if cells or "strange" in back else set()
     told = [re.sub(r"[\W_]", "", part).casefold() for part in (original.get("said") or "").split("；") if _HOW_ONLY.sub("", part)]
     return (bool(number) and any(run.endswith(number) for run in re.findall(r"[0-9A-Za-z]+", said)),
-            max((len(part) for part in told if part and any(re.fullmatch(r"\d*" + re.escape(part), cell) for cell in cells)), default=0))
+            max((len(part) for part in told if part and (part in beside or any(re.fullmatch(r"\d*" + re.escape(part), cell) for cell in cells))), default=0))
 
 
 def _alike_in_all(one, other):
@@ -2605,11 +2608,13 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
         there is nothing to choose. After equal payments the balance returns past the last whichever came back: it
         settles the total, and the party only where the reversal names the one taken or both went to one (2026-12-27)."""
         exact = ledgers.returned(original, back) or (back["path"], back["row"]) in past
-        if tied(original, back) or exact and _same_party(original, back):
+        if exact and _same_party(original, back) or (one_number := tied(original, back) and not _reprinted(original, back)) and not _read_now(back):
             return None
         named = _same_party(original, back)
 
         def other(fact):
+            if one_number and not tied(fact, back):
+                return False  # Of two that bear the number the nearer is taken, and the other may as well be the one.
             if exact:
                 return (_printed(fact) != _printed(original) and bool(_party(fact) or _party(original))
                         and not _same_party(fact, original))
@@ -4142,12 +4147,17 @@ def _of_another(original, back, ledgers=None):
     if not back.get("reversal") or not _one_number(original, back) or not issued_alone(back["number"]) or back.get("borne_by", 2) > 2 or (
             re.sub(r"\D", "", back["number"]) in {(fact["time"] or "")[:10].replace("-", "") for fact in (original, back)}):
         return True
-    if ledgers is None:
+    if ledgers is None or "borne_by" in back:  # The whole case has gathered the prints of each posting and counted.
         return False
     bearing = ledgers.under((back["path"], back["number"]))
-    if "strange" in back:  # The whole case, where one posting stands on a row of each of its prints.
-        return len({(_says(fact), *_printed(fact)) for fact in bearing}) > 2
     return len({fact["row"] for fact in bearing} | ledgers.bearing.get((back["path"], back["number"]), set())) > 2
+
+
+def _reprinted(original, back):
+    """Whether a row of another file may be the very reversal, printed there without its word: one second, number, flag, sign and
+    balance. Taken for its payment all the same, its number names it no more than an equal payment before it."""
+    return ("strange" in back and not original.get("midnight") and all(original[key] == back[key] for key in ("time", "number", "flag", "sign", "balance"))
+            and not placeholder_number(back["number"]) and {*original.get("sources", ())}.isdisjoint(back.get("sources", ())))
 
 
 def _by_number_alone(original, back):
