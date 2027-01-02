@@ -2218,7 +2218,7 @@ def _numbers_apart(case_id):
                 and id in (select id from {_standing_flows(case_id)} where case_id=?)
               qualify count(*) over (partition by own,moment,utc,amount,currency,paid)>1
             ), filed as materialized (
-              select a.id,list(distinct fs.source_id) sources,bool_or(fs.disposition='duplicate') copied from flow_sources fs
+              select a.id,list_sort(list(distinct fs.source_id)) sources,bool_or(fs.disposition='duplicate') copied from flow_sources fs
               join active a on a.id=fs.flow_id
               join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
               where fs.case_id=? group by a.id
