@@ -352,29 +352,23 @@ def test_one_answer_settles_the_currency_of_a_files_rows_and_can_be_taken_back(c
     assert two_books(case)[0] == {"USD": 4, "CNY": 2} and [row["value"] for row in listed()["items"]] == [None]
 
 
-def test_a_file_asks_for_its_rows_that_another_silent_book_lists_too(client, make_case):
-    """The two books are one payment each way; neither states a currency, so the refuted file still asks."""
-    case, says = int(make_case("two silent books")), ("number", "balance")
-    payer, payee, found = account(0), account(1), rows(7)
+@pytest.mark.parametrize("says", [("number", "balance"), ("balance",), ()], ids=" ".join)
+def test_the_answer_reaches_the_other_partys_book(client, make_case, says):
+    """The payer's silent file told to be in USD counts, in either book, as one that prints USD."""
+    payer, payee, found, results = account(0), account(1), rows(7), []
     paid = [{**row, "peer": payee} for row in found]
-    brought(client, case, {payer: written(payer, paid[:1], "USD", says)}, {payer: written(payer, paid, NONE, says)},
-            {payee: mirrored(payee, payer, found[1:], NONE, says)})
-    assert two_books(case)[0] == {"USD": 1, "CNY": 6}
-    assert len(source_ledger.open_questions(case)) == 6
-
-
-def test_the_answer_reaches_the_other_partys_book(client, make_case):
-    """Two silent books of one payment, one of them told to be in USD: one payment, as before, and in that currency."""
-    case, says = int(make_case("told, two parties")), ("number", "balance")
-    payer, payee, found = account(0), account(1), rows(7)
-    paid = [{**row, "peer": payee} for row in found]
-    brought(client, case, {payer: written(payer, paid[:1], "USD", says)}, {payer: written(payer, paid, NONE, says)},
-            {payee: mirrored(payee, payer, found[1:], NONE, says)})
-    before, asked = two_books(case)
-    [item] = client.get(f"/api/v1/cases/{case}/currency-questions").json()["items"]
-    client.post(f"/api/v1/cases/{case}/imports/{item['source_id']}/answers", json={"answers": [
-        {"member_path": item["member_path"], "source_row": item["source_row"], "field": "currency", "value": "USD"}]}).raise_for_status()
-    assert two_books(case) == ({"USD": sum(before.values())}, asked)
+    for currency in ("USD", NONE):
+        case = int(make_case(f"told, two parties {currency}"))
+        brought(client, case, {payer: written(payer, paid[:1], "USD", ("number", "balance"))},
+                {payer: written(payer, paid, currency, ("number", "balance"))},
+                {payee: mirrored(payee, payer, found[1:], NONE, says, seconds=3)})
+        if currency is NONE:
+            [item] = client.get(f"/api/v1/cases/{case}/currency-questions").json()["items"]
+            client.post(f"/api/v1/cases/{case}/imports/{item['source_id']}/answers", json={"answers": [
+                {"member_path": item["member_path"], "source_row": item["source_row"], "field": "currency", "value": "USD"}]}).raise_for_status()
+        shown = db.q_raw(f"""select currency,count(*) n from {db.case_flows(case)} where case_id=? and self_account=? group by 1""", [case, payee])
+        results.append((two_books(case), {row["currency"]: row["n"] for row in shown}))
+    assert results[0] == results[1] and results[1][1] == {"USD": 6}
 
 
 def test_a_file_of_two_accounts_takes_an_answer_for_each(client, make_case):
@@ -405,6 +399,17 @@ def test_the_answer_stands_when_the_file_that_raised_the_question_is_withdrawn(c
     assert stats["currency_files"] == {"waiting": 0, "answered": 1}
     withdraw(client, case, jobs, True)
     assert two_books(case) == ({"USD": 5}, 0) and not source_ledger.open_questions(case)
+
+
+def test_a_file_asks_for_its_rows_that_another_silent_book_lists_too(client, make_case):
+    """The two books are one payment each way; neither states a currency, so the refuted file still asks."""
+    case, says = int(make_case("two silent books")), ("number", "balance")
+    payer, payee, found = account(0), account(1), rows(7)
+    paid = [{**row, "peer": payee} for row in found]
+    brought(client, case, {payer: written(payer, paid[:1], "USD", says)}, {payer: written(payer, paid, NONE, says)},
+            {payee: mirrored(payee, payer, found[1:], NONE, says)})
+    assert two_books(case)[0] == {"USD": 1, "CNY": 6}
+    assert len(source_ledger.open_questions(case)) == 6
 
 
 def test_the_next_start_keeps_the_question_and_the_currency_lent(client, make_case):

@@ -162,7 +162,8 @@ from .table_import import _ISO_CURRENCIES
 # previously revived rows and seconds or offset conflicts on other receipts.
 # v94: reopen cross-file reversal pairs when a pending posting could be
 # the original. This affects derived flows only, never a registered reading.
-POLICY = "ledger-mirror-pairs-v94"
+# v95: a row whose original states no currency is compared in the one the other party's book states (``assumed_currency.lend``).
+POLICY = "ledger-mirror-pairs-v95"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
