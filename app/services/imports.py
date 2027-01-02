@@ -33,12 +33,12 @@ import anyio
 from app import analysis_snapshot, db, originals, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import case_derivation, diagnostics, disk_space, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import owed_tables, table_amount_sign
-from app import table_question_scope, table_structure_reading
+from app import table_other_clocks, table_question_scope, table_structure_reading
 from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
 from app import return_interval, statement_evidence, unit_statement_reading
 from app import identity_complement as identity_reading
-from app import same_ledger_repeat, time_precision, transaction_time
+from app import row_readers, same_ledger_repeat, time_precision, transaction_time
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_column_decision, import_ready_evidence
@@ -539,6 +539,9 @@ def _accounts(rows):
     return sorted(seen.values(), key=lambda entry: -entry["count"])
 
 
+_ROWS_READ = "rows_read"  # On a parsed frame: its rows by the reader that read them (row_readers).
+
+
 def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, region_readings=None,
            unit_statement=None, retry_balance=None, explicit_statement=None, member_mappings=None, **options):
     """Parse a source; ``identity_complement`` turns the same-class identity reading on or off (None: as the caller's).
@@ -559,7 +562,8 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
         with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
               table_import.region_readings(**(region_readings or {})),
               unit_statement_reading.reading(unit_statement), return_interval.reading(retry_balance),
-              statement_evidence.reading(explicit_statement), table_archive.member_mappings(member_mappings)):
+              statement_evidence.reading(explicit_statement), table_archive.member_mappings(member_mappings),
+              row_readers.counting() as rows_read):
             identity_version = identity_reading.version()
             parsed = _parse_read(source, mode, mapping, **options)
     except table_import.ModelColumnError as error:
@@ -571,7 +575,15 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
         plan[identity_reading.PLAN_FLAG] = identity_version
         if used[0]:
             plan[identity_reading.AFFECTED] = True
+    if rows_read and parsed and hasattr(parsed[0], "attrs"):
+        parsed[0].attrs[_ROWS_READ] = row_readers.told(rows_read)
     return parsed
+
+
+def _tell_rows_read(import_id, parsed):
+    """One line of the diagnostics for a finished preview: how many rows each reader read."""
+    if rows_read := hasattr(parsed[0], "attrs") and parsed[0].attrs.pop(_ROWS_READ, None):
+        diagnostics.record("import_rows_read", import_id=import_id, rows_read=rows_read)
 
 
 def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profile=None, table_profile=None,
@@ -2831,6 +2843,20 @@ def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence
                              if suffix in rar_archive.ARCHIVE_SUFFIXES else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
             if suffix in rar_archive.ARCHIVE_SUFFIXES and table_profile in table_archive.SUPPORTED_PROFILES and not books:
                 member_isolation = table_archive.MEMBER_ISOLATION_POLICY
+            # An isolated upload over a package limit continues as batches of whole members.
+            batched = batch is None and surface == "v1" and member_isolation and financial_scope is None
+            if batched and suffix == ".zip" and table_archive.listed_over_limit(source, table_profile):
+                # Reading up to the limit first would only be thrown away.
+                try:
+                    return _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence,
+                                           intake_trial, trial_members, None, table_profile)
+                except ServiceError as error:
+                    if cancelled.is_set():
+                        raise _PreviewCancelled() from None
+                    if error.status != 400:
+                        raise
+                    # The file cannot be read so: the reading below names what is wrong, as for every other archive.
+                    source.seek(0)
             try:
                 with pdf_glyphs.cancellable(cancelled):
                     parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
@@ -2853,10 +2879,8 @@ def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence
             except ServiceError as error:
                 if cancelled.is_set():
                     raise _PreviewCancelled() from None
-                # An isolated upload over a package limit continues as batches
-                # of whole members; a batch reports its limit to its caller.
-                if (batch is None and surface == "v1" and member_isolation and financial_scope is None
-                        and error.message in table_archive.BATCH_LIMIT_ERRORS):
+                # A batch reports its limit to its caller.
+                if batched and error.message in table_archive.BATCH_LIMIT_ERRORS:
                     return _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence,
                                            intake_trial, trial_members, error, table_profile)
                 raise
@@ -2952,6 +2976,7 @@ def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence
         if row_directions:
             request[import_column_decision.ROWS] = row_directions
         evidence_resolution.operation_context(parsed, session["sha256"])
+        rows_read = parsed[0].attrs.pop(_ROWS_READ, None) if hasattr(parsed[0], "attrs") else None
         pure_stamp = None if is_pdf else import_preview_cache.stamp(parsed)
         with db.transaction(), ExitStack() as preview_changes:
             if books:
@@ -3010,6 +3035,8 @@ def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence
                         import_preview_cache.key(cache_session, _table_profile(cache_session), _table_overrides(cache_session)),
                         parsed, pure_stamp):
                     parsed = None  # The finite cache now owns this one original plan.
+        if rows_read:
+            diagnostics.record("import_rows_read", import_id=import_id, rows_read=rows_read)
         result["automatic"] = not _preview_needs_confirmation(result, request, reference_basis=reference_basis, replacing=bool(replacing),
                                                              reference_choice_conflict=reference_choice_conflict)
         if result["automatic"] and not (replacing or review_of or redo_probe_of) and _words_wait(result):
@@ -3710,6 +3737,7 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
                 result["layout_model_assisted"] = True
             if surface == "v1":
                 import_ready_evidence.remember_preview(import_id, result)
+            _tell_rows_read(import_id, parsed)
             return result
         finally:
             _close_staging(parsed)
@@ -4519,6 +4547,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 import_validation.verify_table_write(
                     session["case_id"], import_id, table_plan["profile"], manifest,
                     *((reading_links,) if reading_links else ()))
+                table_other_clocks.give(session["case_id"], import_id)
                 if is_pdf_text:
                     actual = db.q_raw("""select f.self_account from flows f join flow_sources s
                         on f.case_id=s.case_id and f.id=s.flow_id where s.case_id=? and s.source_id=?
@@ -4649,7 +4678,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             # Which numbers are one ledger is read from the whole case, in a transaction of its own
             # that cannot undo the import, before the tracing below and the completion report.
             from .. import account_identity
-            account_identity.read_now(session["case_id"])
+            account_identity.read_now(session["case_id"], tell=False)  # told below, after the tracing
         # The serial re-read path admits no main accounts or trace state.
         if not defer_events:
             # Destinations between main accounts the rule proves are drawn without a
@@ -5746,6 +5775,7 @@ def _withdraw_facts(case_id, batch_id, *, defer_projection):
     # the links this operation is about to remove, inside this transaction.
     from . import import_posting_overlap
     import_posting_overlap.reattribute_withdrawn_ledgers(case_id, batch_id, _source)
+    clocked = table_other_clocks.held_by(case_id, batch_id)
     # Withdraw this operation's support first. A retained source metadata
     # row alone is not support: require a live operation and its flow link.
     db.x("update import_source_operations set active=false where case_id=? and batch_id=?", [case_id, batch_id])
@@ -5785,6 +5815,7 @@ def _withdraw_facts(case_id, batch_id, *, defer_projection):
               source_id in (select source_id from import_source_operations where case_id=? and batch_id=?))""",
          [case_id, batch_id, case_id, case_id, batch_id])
     db.x("delete from flows where batch_id=? and case_id=?", [batch_id, case_id])
+    table_other_clocks.take_back(case_id, clocked)
     db.x("delete from batches where id=? and case_id=?", [batch_id, case_id])
     return None if defer_projection else (changed_sources, removed, touched, changed, batch_id, ties)
 

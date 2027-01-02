@@ -17,6 +17,12 @@ bank's own in common
 Neither tells, the counterparties may be one           both count, and are asked, a quarter of an hour apart at most
                                                        and where the files overlap
 One second, which one of the two writes more finely    as two rows of one second: one payment, but for what differs
+The very clock, exactly one day apart (``_next_day``)  one payment where a long number that stands once in either
+                                                       file, the balance and the counterparty are the same and each
+                                                       file covers both days and lists it once; else both count, and
+                                                       are asked. Two balances, two long or issued numbers or two
+                                                       counterparties: two payments, nothing is asked. No number
+                                                       and no balance in common: asked where each file covers both days
 One clock, and only one of them writes an offset       one payment where the bank's number or the balance proves it;
 (``_one_clock``)                                       else both count, and are asked
 =====================================================  ================================================================
@@ -128,6 +134,11 @@ def _dated(row):
     return not row["utc"] and row["moment"].time() == time.min
 
 
+def _clockless(row):
+    """Whether the time of a row is only the bound of its day."""
+    return row["moment"].time() in (time.min, time(23, 59, 59))
+
+
 def _crossed(one, other):
     """Whether only one of the two writes its time with an offset."""
     return one["utc"] != other["utc"]
@@ -139,12 +150,23 @@ def _one_clock(one, other):
 
 
 def _comparable(one, other):
-    """Whether the times of two rows, the earlier first, are two and less than a day apart. A row that states only its day
+    """Whether the times of two rows, the earlier first, are two and at most a day apart. A row that states only its day
     is compared with the rows of that day elsewhere (``same_side_pairs._dated``, ``_half_timed``)."""
     if _crossed(one, other):
         return other["moment"] - one["moment"] < WITHIN
-    return timedelta(0) < other["moment"] - one["moment"] < WITHIN and (
+    return timedelta(0) < other["moment"] - one["moment"] <= WITHIN and (
         one["moment"].date() != other["moment"].date() or not _dated(one) or _finer(one, other))
+
+
+def _next_day(one, other):
+    """Whether two rows, the earlier first, write one clock on two days that follow each other (ruling of 2027-01-02): one
+    bank system posts a late payment on its own day, another on the next."""
+    return other["moment"] - one["moment"] == WITHIN and not _crossed(one, other)
+
+
+def _long(number):
+    """Whether a number has as many digits as one a bank issues, without the letters and zeros before them."""
+    return len(re.sub(r"\D", "", re.sub(r"^\D*0*", "", number))) >= account_identity.ISSUED_DIGITS
 
 
 class _Slot:
@@ -153,7 +175,8 @@ class _Slot:
 
     def __init__(self, rows, files):
         self.rows, self.files = sorted(rows, key=lambda row: (row["moment"], row["id"])), files
-        self.twins = defaultdict(set)
+        # ``firm``: the twins but for two long numbers that differ, which tell two payments on following days apart.
+        self.twins, self.firm = defaultdict(set), defaultdict(set)
         moments = defaultdict(lambda: defaultdict(list))
         for row in self.rows:
             for file in files[row["id"]]:
@@ -181,11 +204,14 @@ class _Slot:
     def _meet(self, row, other, here, there):
         self.twins[row["id"]].add(there)
         self.twins[other["id"]].add(here)
+        if not (_long(row["number"]) and _long(other["number"]) and row["number"].lstrip("0") != other["number"].lstrip("0")):
+            self.firm[row["id"]].add(there)
+            self.firm[other["id"]].add(here)
 
     def loose(self, row, other):
         """Whether no file states both rows and neither has its twin in a file of the other."""
-        ours, theirs = self.files[row["id"]], self.files[other["id"]]
-        return ours.isdisjoint(theirs) and self.twins[row["id"]].isdisjoint(theirs) and self.twins[other["id"]].isdisjoint(ours)
+        ours, theirs, twins = self.files[row["id"]], self.files[other["id"]], self.firm if _next_day(row, other) else self.twins
+        return ours.isdisjoint(theirs) and twins[row["id"]].isdisjoint(theirs) and twins[other["id"]].isdisjoint(ours)
 
     def open(self):
         """Whether rows of two files are left that have no twin in the other."""
@@ -293,12 +319,15 @@ class _Books:
             lists[row["own"], row["file"]].append((row["moment"], row["paid"], row["number"]))
             self.numbered[row["own"], row["paid"], import_posting_overlap.stated_trade_no({"trade_no": row["number"]})].add(row["moment"])
         # In each file by itself: the other file writes the same number at another time.
-        self.issued = {}
+        # ``single``: the long numbers a file writes once, whether or not they follow the time there.
+        self.issued, self.single = {}, {}
         for place, listed in lists.items():
             stands = defaultdict(int)
             for _, _, number in listed:
                 stands[number] += 1
             self.issued[place] = {number for number in account_identity.issued_numbers(listed) if stands[number] == 1}
+            self.single[place] = {number for number, count in stands.items()
+                                  if count == 1 and _long(number)}
         self.back = defaultdict(list)
         for row in db.q_raw(setup + """ select distinct p.own,p.currency,p.paid,p.amount,p.moment from placed p
                 join (select unnest(?::varchar[]) own,unnest(?::boolean[]) paid,unnest(?::decimal(38,2)[]) amount) k
@@ -306,8 +335,17 @@ class _Books:
                             [*given, *map(list, zip(*sorted({(slot.rows[0]["own"], slot.rows[0]["paid"], slot.rows[0]["amount"]) for slot in slots})))]):
             self.back[row["own"], row["currency"], not row["paid"], row["amount"]].append(row["moment"])
 
+    def alone(self, row, files):
+        """Whether the row bears a long number that a file of it writes once."""
+        return any(row["number"] in self.single.get((row["own"], file), ()) for file in files[row["id"]])
+
     def moving(self, row, files):
         return any((row["own"], file) in self.moves for file in files[row["id"]])
+
+    def both_days(self, one, other, files):
+        """Whether every file of either row covers the time of the other, so that it would list a second payment there."""
+        return all((span := self.spans.get((row["own"], file))) and span[0] <= beside["moment"] <= span[1]
+                   for row, beside in ((one, other), (other, one)) for file in files[row["id"]])
 
     def overlap(self, one, other, files):
         """Whether each of the two rows lies within the time a file of the other covers, but for the reach."""
@@ -333,6 +371,18 @@ def _tell(one, other, books, files):
     party = _party((one["other"], one["called"]), (other["other"], other["called"]))
     real = numbers == "same" and all(any(row["number"] in books.issued.get((row["own"], file), ()) for file in files[row["id"]])
                                      for row in (one, other))
+    if _next_day(one, other):
+        # What is paid at one time every day leaves another balance, number or party. What is left is proved or asked.
+        single = all(books.alone(row, files) for row in (one, other))
+        once = numbers == "same" and single
+        if numbers == "distinct" and (single or not _counted(one, other)) or _vouched_apart(one, other) or apart or party == "apart":
+            return None
+        if not (once or even):
+            # Both files cover both days and each writes the payment on one of them: they cannot both be whole.
+            return (TIME, False) if not _clockless(one) and books.both_days(one, other, files) else None
+        proved = (once and even and party == "same" and not _clockless(one) and books.both_days(one, other, files)
+                  and not books.came_back(one, other))
+        return BOTH if once and even else NUMBER if once else BALANCE, proved
     if numbers == "distinct" and not _counted(one, other) or _vouched_apart(one, other):
         return (BALANCE, False) if even else None
     if real and even:
@@ -368,17 +418,23 @@ def _matched(slot, books):
             alike["number", row["number"].lstrip("0")].append(row)
         if row["balance"] and books.moving(row, files):
             alike["balance", row["balance"]].append(row)
-    found = {}
+        if books.alone(row, files):
+            alike["single", row["number"].lstrip("0")].append(row)
+        if not _clockless(row):
+            alike["clock", row["moment"].time()].append(row)
+    found, clocks_alone = {}, []
     for listed in alike.values():
         for at, row in enumerate(listed):
             weighed = 0
             for later in islice(listed, at + 1, None):
-                if later["moment"] - row["moment"] >= WITHIN or weighed == WEIGHED:
+                if later["moment"] - row["moment"] > WITHIN or weighed == WEIGHED:
                     break
                 if _comparable(row, later) and slot.loose(row, later) and not _taken_back(slot, books, row, later):
                     weighed += 1
                     if (told := _tell(row, later, books, files)) and told[0] != TIME:
                         found[row["id"], later["id"]] = row, later, told
+                    elif told and _next_day(row, later):
+                        clocks_alone.append((row, later, told))
     if len({row["utc"] for row in slot.rows}) > 1:
         # One clock, or the day alone beside a time of that day: however far apart the offset sets them.
         clocks = defaultdict(list)
@@ -421,6 +477,9 @@ def _matched(slot, books):
             for one, other in (_in_line if len(ours) * len(theirs) <= ORDERED else _in_turn)(ours, theirs, told):
                 first, second = (one, other) if (one["moment"], one["id"]) <= (other["moment"], other["id"]) else (other, one)
                 take(first, second, told(one, other))
+    # Last what shares its clock alone, a day apart: a row of the same day is the nearer one.
+    for entry in clocks_alone:
+        take(*entry)
     return chosen
 
 

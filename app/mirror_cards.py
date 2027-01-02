@@ -39,6 +39,7 @@ def clear(case_id):
     """Drop the case's readings: whatever a rebuild reads must not rest on the last one's."""
     db.x("delete from mirror_card_ends where case_id=?", [case_id])
     db.x("delete from mirror_card_doubts where case_id=?", [case_id])
+    db.x("delete from mirror_chances where case_id=?", [case_id])
 
 
 def _whole(number):
@@ -49,22 +50,24 @@ def _whole(number):
     return key if key and key.isdigit() and len(key) >= account_keys.ACCOUNT_DIGITS else None
 
 
-def listed_cards(case_id, *, unnamed=False):
+def listed_cards(case_id, *, unnamed=False, celled=True):
     """[(account, card)]: the card a row lists beside its own account under a heading that does not say whose card it is
     (卡号, 查询卡号, identity_complement B1), where a record names that card as an end. It folds nothing and names nobody: it is
-    only reason to ask. ``unnamed``: also those no record names yet, after the others."""
-    listed = """(select account_value account,card_value raw from import_identity_cells where case_id=? and side='self'
+    only reason to ask. ``unnamed``: also those no record names yet, after the others. ``celled``: also those the identity
+    cells say, not only those a package brought without its cells."""
+    listed = ("""(select account_value account,card_value raw from import_identity_cells where case_id=? and side='self'
             and coalesce(account_value,'')<>'' and coalesce(card_value,'')<>'' and account_value<>card_value
             and source_id in (select distinct source_id from flow_sources where case_id=?)
-        union all select account,card from restored_own_cards where case_id=?)"""
-    if not db.q_raw(f"select 1 from {listed} limit 1", [case_id] * 3):
+        union all """ if celled else "(") + "select account,card raw from restored_own_cards where case_id=?)"
+    scope = [case_id] * (3 if celled else 1)
+    if not db.q_raw(f"select 1 from {listed} limit 1", scope):
         return []
     key = evidence_resolution.sql_key
     rows = db.q_raw(f"""with listed as (select account,raw,{key("raw")} card from (select distinct account,raw from {listed})),
             named as (select distinct {key("number")} card from (
                 select distinct unnest([payer_account,payee_account]) number from flows where case_id=?))
         select account,raw,card in (select card from named) named from listed
-        where regexp_full_match(card,'[0-9]{{8,30}}') {"" if unnamed else "and card in (select card from named)"}""", [case_id] * 4)
+        where regexp_full_match(card,'[0-9]{{8,30}}') {"" if unnamed else "and card in (select card from named)"}""", [*scope, case_id])
     found = {(row["account"], card): not row["named"] for row in rows if (card := _whole(row["raw"])) and card != row["account"]}
     return sorted(found, key=lambda pair: (found[pair], pair))
 
@@ -233,7 +236,7 @@ _SOME_MOVES = _MOVES.replace("f.amount>0", "f.amount>0 and cast(f.amount as varc
 def _own_numbers(case_id):
     """(records, numbers, whether the number is read or taken to be the card), side by side: what each record writes as
     its other end where that is its own number or card, which an import leaves out (own_transfers). The card may be
-    another account's too. The cells say it; a restored case and a bank table read by its own rules have none, and there
+    another account's too. The cells say it; a file of an earlier case package and a bank table read by its own rules have none, and there
     the record's own evidence does, or the row its posting kept, whose other end is that cell as written. A table
     that keeps none says only that the number is the row's own: the card printed beside it may be meant."""
     cell = "coalesce(" + ",".join(f"case when {counterparty.sql_given('c.' + name)} then c.{name} end"
@@ -264,7 +267,8 @@ def _own_numbers(case_id):
     for row in bare:
         said, cards = ({one for one in row[name] or () if one} for name in ("said", "cards"))
         if len(said or cards) == 1:
-            found[row["flow_id"]] = next(iter(said or cards)), bool(said)
+            # A file imported again beside its restored print has the cells: they say it, not what the print lacks them for.
+            found.setdefault(row["flow_id"], (next(iter(said or cards)), bool(said)))
     ids = sorted(found)
     return ids, [found[one][0] for one in ids], [found[one][1] for one in ids]
 
@@ -1195,7 +1199,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     _write(case_id, written)
     found = alike + found
     peers = {**dict.fromkeys(taken), **(peers or {}), **{one["id"]: other["id"] for pair in found for one, other in (pair, pair[::-1])}}
-    numbered, ends, proved = number_proof.folds(case_id, step.links, classes, peers, apart, serials, withheld, written)
+    numbered, ends, proved, backed = number_proof.folds(case_id, step.links, classes, peers, apart, serials, withheld, written)
     _write(case_id, {**ends, **written})
     taken |= {row["id"] for pair in numbered for row in pair}
     from . import mirror_named
@@ -1203,6 +1207,18 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     named, told = mirror_named.folds(case_id, step.links, classes, peers, apart, serials, withheld, {**ends, **written})
     _write(case_id, {**told, **ends, **written})
     taken |= {row["id"] for pair in named for row in pair}
+    from . import mirror_whole_stretch
+    peers |= {one["id"]: other["id"] for pair in named for one, other in (pair, pair[::-1])}
+    read = {**told, **ends, **written}
+    whole, more = mirror_whole_stretch.folds(case_id, step.links, classes, peers, apart, withheld, read, proved, backed)
+    if whole:
+        _write(case_id, {**more, **read})
+        joined = {row["id"] for pair in whole for row in pair}
+        taken |= joined
+        # What waited for one of these waits for it no longer, and is asked about anew where something else may be its half.
+        waiting = [pair for pair in waiting if joined.isdisjoint((pair[0]["id"], pair[1]["id"]))]
+        open_again = {asked[flow_id] for flow_id in joined & asked.keys()}
+        asked = {flow_id: group for flow_id, group in asked.items() if group not in open_again}
     # With what waits here already, so that a record several may belong to is asked about with all of them.
     released = _released(case_id, step.links, apart)
     waiting += _unknown(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), asked, released)
@@ -1233,7 +1249,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     waiting += _same_day(case_id, step.links, classes, taken, asked.keys() | {
         row["id"] for payer, payee in waiting for row in (payer, payee)
         if payee["id"] not in released.get(payer["id"], ()) and payer["id"] not in released.get(payee["id"], ())}, lots, released)
-    if not found and not numbered and not named and not waiting:
+    if not found and not numbered and not named and not whole and not waiting:
         return [], False
     # A pair told apart may be listed twice: at once, and as what is left to either (_late).
     partners = defaultdict(set)
@@ -1253,7 +1269,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
                 select ?,unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::boolean[])""",
              [case_id, *map(list, zip(*keys)), [doubts[key][0] for key in keys], [doubts[key][1] for key in keys]])
     return ([(rule, step._read(*({**row, "cls": row["id"]} for row in pair)))
-             for rule, pairs in ((RULE, found), (number_proof.CODE, numbered), (mirror_named.RULE, named)) for pair in pairs], bool(doubts))
+             for rule, pairs in ((RULE, found), (number_proof.CODE, numbered), (mirror_named.RULE, named), (mirror_whole_stretch.RULE, whole)) for pair in pairs], bool(doubts))
 
 
 def answer(case_id, same):

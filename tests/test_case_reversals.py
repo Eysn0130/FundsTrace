@@ -171,14 +171,15 @@ def test_two_headers_in_one_file_speak_each_for_their_own_rows(client, make_case
     assert len(_money_flows(client, cid)) == 2
 
 
-def test_a_payment_that_may_stand_twice_in_an_archive_is_asked_before_it_is_taken(client, make_case):
-    """Two files of one archive print a payment that may be one or two: no reversal takes either until that is said."""
+def test_a_payment_printed_twice_in_an_archive_leaves_whole(client, make_case):
+    """Two files print a payment in one second, one of them without its number: a print, which leaves with the pair however the files
+    come in (ruling of 2027-01-02, fault 34)."""
     plain = lambda row, number="": [*row[:7], "", *row[8:10], number]
     files = {"a": [plain(PAID)], "c": [[*plain(PAID, "77001")[:9], "购货", "77001"]], "b": [plain(BACK)]}
     apart, cid = make_case("分次上传 待核"), make_case("一次上传 待核")
     _load(client, apart, **files)
     _import(client, cid, *_pack("zip", files))
-    assert _counted(client, cid) == _counted(client, apart) and len(_money_flows(client, cid)) == 3
+    assert _counted(client, cid) == _counted(client, apart) == ([], 0, 0)
 
 
 def test_a_pair_within_one_archive_names_its_file_and_ends_with_the_archive(client, make_case):
@@ -456,17 +457,18 @@ def test_a_finding_of_an_earlier_program_is_made_again_at_the_start_without_the_
     assert db.q_raw(found, [restored]) == whole and _money_flows(client, restored) == LEFT and _dots(client, restored) == 0
 
 
-def test_whether_an_original_is_one_or_two_is_asked_before_it_is_taken(client, make_case):
-    """Two exports write the payment, one without its number and balance: both wait for the user, then the one payment goes."""
+def test_a_payment_written_by_two_exports_leaves_whole_until_the_user_calls_it_two(client, make_case):
+    """Two exports write the payment in one second, one without its number and balance: a print, which leaves with the pair (ruling of
+    2027-01-02, fault 34). The user's own answer, two payments, comes before that rule: then the other one counts."""
+    from app import analysis_snapshot
     cid, again = make_case("原交易两份编号不同"), [*PAID]
     again[7] = again[10] = ""
     _load(client, cid, a=[PAID], c=[*BEFORE, again], b=[BACK])
-    pending = db.q_raw("select left_id,right_id,group_key from same_side_group_pairs where case_id=? and judged is null", [int(cid)])
-    assert len(pending) == 1 and not db.q_raw("select 1 from case_reversals where case_id=?", [int(cid)])
-    from app import analysis_snapshot, same_side_pairs
-    same_side_pairs.decide(int(cid), pending[0]["group_key"], [pending[0]["left_id"], pending[0]["right_id"]], "same",
-                           analysis_snapshot.revision(int(cid)))
     assert _money_flows(client, cid) == [row for row in LEFT if row[2] != "33.00"]
+    pending = db.q_raw("select left_id,right_id,group_key from same_side_group_pairs where case_id=? and judged is null", [int(cid)])
+    for pair in pending:
+        same_side_pairs.decide(int(cid), pair["group_key"], [pair["left_id"], pair["right_id"]], "separate", analysis_snapshot.revision(int(cid)))
+    assert pending and _money_flows(client, cid).count(STANDS) == 1 and ("0000SYNB", "0000SYNA", "300.00") not in _money_flows(client, cid)
 
 
 def test_the_questions_of_a_long_file_are_read_within_a_small_memory(client, make_case):

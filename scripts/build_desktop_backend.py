@@ -41,7 +41,7 @@ UI_ICON_NAMES = (
     "import-circle-check", "import-circle-x", "import-circle-alert", "import-circle-filled", "import-circle-minus", "import-circle", "import-circle-dot", "import-clock", "import-loader",
 )
 STATIC_NAMES = (
-    "navigation.css", "appearance.css", "appearance.js", "conversation-settings.css", "conversation-settings.js", "provider-options.js", "conversation-shortcuts.js", "agent-global-search.js", "session-history.js", "session-history-entry.js", "archived-conversations.js", "session-history.css", "analysis-link.js", "import-workflow.js", "unified-import.js", "import-workspace.css",
+    "navigation.css", "appearance.css", "appearance.js", "conversation-settings.css", "conversation-settings.js", "provider-options.js", "conversation-shortcuts.js", "agent-global-search.js", "session-history.js", "session-history-entry.js", "archived-conversations.js", "session-history.css", "analysis-link.js", "possible-pairs.js", "import-workflow.js", "unified-import.js", "import-workspace.css",
     "workspace-drafts.js", "workspace-session.js", "canvas-drafts.js", "account-workspace.js", "app-navigation.js",
     "feedback-core.mjs", "feedback-ui.mjs", "feedback-viewport.mjs", "feedback-workspace.js", "feedback-dialogs.js", "feedback.css",
     "index.html", "analysis.html", "license.html", "license.js", "app.js",

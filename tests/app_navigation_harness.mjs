@@ -1052,8 +1052,8 @@ test('an answer on the canvas makes the analysis read the case again', async () 
   await h.analysis.fire('load');
   await h.ready('analysis-synthetic-1', h.analysis);
   h.navigation.show('cases'); await h.ready(); h.navigation.show('home');
-  let revision = 'r1';
-  Object.assign(c, { api: async () => ({ analysis_revision: revision }), updateHeader() {}, rejectedScreenRead() {},
+  let revision = 'r1', certainty;
+  Object.assign(c, { api: async () => ({ analysis_revision: revision, certainty }), updateHeader() {}, rejectedScreenRead() {},
     refreshChangedScreen: async () => true, doSearch: async () => {}, document: { ...c.document } });
   state.lastGraph = { analysis_revision: 'r1' }; state.search = { page: 1 };
   vm.runInContext(cut('async function refreshStats()', 'function updateHeader('), c);
@@ -1084,7 +1084,14 @@ test('an answer on the canvas makes the analysis read the case again', async () 
   assert.equal(told('analysis'), 5);
   await answered('r5');
   assert.equal(told('analysis'), 6);
+  // Copied books wait to be compared, and the comparison ends without a finding: the revision stays.
+  certainty = { state: 'pending', confirmed: null, open: null };
+  await c.refreshStats(); await c.refreshStats();
+  assert.equal(told('analysis'), 7, 'its figures are marked now');
+  certainty = undefined;
+  await c.refreshStats(); await c.refreshStats();
+  assert.equal(told('analysis'), 8, 'and no longer once they are compared');
   state.caseId = 2; state.caseGeneration++;
   await answered('r4');
-  assert.equal(told('analysis'), 6, 'another case is opened, not changed');
+  assert.equal(told('analysis'), 8, 'another case is opened, not changed');
 });

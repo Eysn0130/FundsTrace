@@ -1844,6 +1844,8 @@ def _tell_borne(case_id, books):
 def _pairs(facts, *, case_id=None, unplaced=(), other_clocks=(), deferred=None):
     """{(record, its flow): (role, paired, partner's source, partner's record, flows of the pair)} of one book."""
     facts = sign.evidence_first(facts)
+    separate = {frozenset((row["left_id"], row["right_id"])) for row in db.q_raw(
+        "select left_id,right_id from same_side_group_pairs where case_id=? and judged='separate'", [case_id])} if case_id is not None else frozenset()
     printed = _in_order(facts)
     facts, idle = [fact for fact in printed if not fact["idle"]], [fact for fact in printed if fact["idle"]]
     known, found = [fact for fact in facts if fact["kept"]], {}
@@ -1869,7 +1871,7 @@ def _pairs(facts, *, case_id=None, unplaced=(), other_clocks=(), deferred=None):
     for certain in (True, False):
         if not certain:
             # Every print of a held row shares its fate, however else that file writes it (ruling of 2027-01-02, fault 34).
-            settled, contested = _prints_of_held(known, by_day, gone)
+            settled, contested = _prints_of_held(known, by_day, gone, separate)
             for posting, fact in settled:
                 matches.append((posting, fact, True))
                 prints[posting["record"]].update(_flows(fact))
@@ -1933,7 +1935,7 @@ def _pairs(facts, *, case_id=None, unplaced=(), other_clocks=(), deferred=None):
         for fact in facts if made else ():
             if not fact["kept"] and ("", fact["row"]) not in paired:
                 unpaired[fact["time"][:10], fact["amount"]].append(fact)
-        copies_of, open_copies = _prints_of_held([(fact, set(fact["sources"])) for fact in sorted(made, key=lambda fact: not fact["reversal"])], unpaired, set()) if unpaired else ((), set())
+        copies_of, open_copies = _prints_of_held([(fact, set(fact["sources"])) for fact in sorted(made, key=lambda fact: not fact["reversal"])], unpaired, set(), separate) if unpaired else ((), set())
         of_row = defaultdict(list)
         for posting, fact in copies_of:
             of_row[posting["row"]].append(fact)
@@ -2108,12 +2110,13 @@ def _may_be_the_print(one, other):
     return second or not _speaks_against(one, other)
 
 
-def _prints_of_held(known, by_day, gone):
+def _prints_of_held(known, by_day, gone, separate=frozenset()):
     """([(held row, its print)], the held rows that a row of another file leaves open): the prints that other files give of the
     rows one file holds as the halves of a pair (ruling of 2027-01-02). Of one book, amount, way and moment, a row is a print
     where the balance is one, whatever else differs; without a balance, where its file holds no more such rows than the file
     of the pair: each of those is then one of these, and a longer file adds only what it has more. Two issued numbers or two
-    parties in one second say neither, and the whole pair is asked. Rows of one file are never prints of each other."""
+    parties in one second say neither, and the whole pair is asked. Rows of one file are never prints of each other, nor are
+    two that the user called two payments (``separate``)."""
     found, contested, rows = [], set(), defaultdict(list)
     for posting, files in known:
         rows[posting["time"][:10], posting["amount"]].append((posting, files))
@@ -2121,7 +2124,8 @@ def _prints_of_held(known, by_day, gone):
         for posting, files in known:
             place = posting["time"][:10], posting["amount"]
             others = [fact for fact in by_day.get(place, ()) if id(fact) not in gone and not fact["sources"] & files and _fits(posting, fact)
-                      and _may_be_the_print(posting, fact)]
+                      and _may_be_the_print(posting, fact)
+                      and not (separate and any(frozenset((one, other)) in separate for one in _flows(posting) for other in _flows(fact)))]
             for name in sorted({name for fact in others for name in fact["sources"]}):
                 there = [fact for fact in others if name in fact["sources"] and id(fact) not in gone and not fact["sources"] & files]
                 if proved:

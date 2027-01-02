@@ -765,8 +765,11 @@ def detail(notes):
                       separators=(",", ":"), default=str)
 
 
+_GAPS = re.compile(r"\s+")
+
+
 def plain(text):
-    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text or ""))
+    return _GAPS.sub("", unicodedata.normalize("NFKC", text or ""))
 
 
 # F3 own account above the header ----------------------------------------
@@ -1616,10 +1619,20 @@ def _leaf_kinds(leaves):
     return {number for number, kind in enumerate(_LEAF_KINDS) if kind.intersection(leaves)}
 
 
+@functools.lru_cache(4096)
+def _party_words(text, _expanded):
+    """Whether a cell's text names a party, and whether it is a plain party label."""
+    return _names_party(label := plain(text)), label in _PARTY_LEAVES
+
+
 def party_upper_row(row, lower, text):
     """Whether a row holds a cell naming a party and the next row plain party labels."""
-    return (any(_names_party(plain(text(cell))) for cell in row or ())
-            and any(plain(text(cell)) in _PARTY_LEAVES for cell in lower or ()))
+    def words(cells, which):
+        # No such label is written in ASCII, and long words are judged without being kept.
+        return any((_party_words if len(said) <= 64 else _party_words.__wrapped__)(said, expanded)[which]
+                   for cell in cells or () if not (said := text(cell)).isascii())
+    expanded = expanded_headings()
+    return words(row, 0) and words(lower, 1)
 
 
 def party_header(upper, lower, upper_row, merges, text):
@@ -1798,6 +1811,11 @@ def kept_remarks():
 
 def pinyin_headings():
     """Whether a heading written in pinyin is read (table_pinyin_headings)."""
+    return VERSION >= 39 and _since(39)
+
+
+def other_clocks():
+    """Whether a full time beside a payment's day is read where the table proves it, and named where not (table_other_clocks)."""
     return VERSION >= 39 and _since(39)
 
 

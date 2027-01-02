@@ -194,3 +194,26 @@ def test_a_second_print_of_a_pair_the_case_makes_leaves_with_it(client, make_cas
     for lines in files[::-1] if swapped else files:
         _commit(client, case, preview(client, case, "\n".join([CANCELLED_HEADINGS, *lines, ""]).encode()))
     assert not db.q_raw("select id from effective_flows where case_id=? and amount=300", [case])
+
+
+@pytest.mark.parametrize("split", (None, 0, 1))
+@pytest.mark.parametrize("name,remain", (("", 2), ("张测试", 6)))
+def test_a_name_cell_that_repeats_the_summary_names_nobody(client, make_case, name, remain, split):
+    """Table 3: the bank prints terminal and shop of the payment in the summary and in the name cell of its return. A person named
+    there is another party, and both count."""
+    head = CANCELLED_HEADINGS.replace("摘要说明,", "摘要说明,交易类型,")
+    shop = "12345678-100200300400500-20240306测试市测试便利店12门店部(测"
+
+    def line(clock, amount, left, way, party, text, kind, number):
+        return f",100000000022,2024-03-{clock},{amount},{left},{way},{party},{text},{kind},人民币,成功,{number}"
+    paid = lambda clock, left, number: line(clock, "500.00", left, "出", ",银联测试", shop, "消费支出", number)
+    back = lambda clock, left, number: line(clock, "500.00", left, "出", f",{name or shop}", shop, "冲正", number)
+    rows = [line("05 09:00:00", "9000.00", "10000.00", "进", "6222000000000000789,李测试", "收款", "转账", "41120001"),
+            paid("06 10:00:00", "9500.00", "41230002"), paid("06 10:01:05", "9000.00", "41300003"), back("06 10:03:11", "9500.00", "41340004"),
+            paid("06 10:04:50", "9000.00", "41450005"), back("06 10:07:12", "9500.00", "41460006"), paid("06 10:08:36", "9000.00", "41470007"),
+            line("07 09:00:00", "100.00", "8900.00", "出", "6222000000000000789,李测试", "转账", "转账", "41780008")]
+    files = [rows] if split is None else [[row for row in rows if "冲正" not in row], [row for row in rows if "冲正" in row]]
+    case = make_case()
+    for lines in files[::-1] if split else files:
+        _commit(client, case, preview(client, case, "\n".join([head, *lines, ""]).encode()))
+    assert db.q_raw("select count(*) n from effective_flows where case_id=? and amount=500", [case])[0]["n"] == remain

@@ -119,7 +119,7 @@ def _find(connection, case_id=None):
         from ledger_key_flows f where f.payer_account=f.payee_account and f.payer_account<>''""" + where, scope)
     # The own number of the row, or its card, in its counterparty cell: the import reading left it out (F80)
     # or an earlier one kept it as another account. Its records say the first, however the number is spelled; the cells
-    # the second, where the first that names anything is a whole number. A restored case has no identity cells.
+    # the second, where the first that names anything is a whole number. Files of an earlier package have no cells.
     # The accounts of a case are read (ledger_key_flows) with no more than a small table beside them, once a statement:
     # the view itself takes a third of the budget of an opening with 1.5 million records.
     counter = "coalesce(" + ",".join(f"case when {counterparty.sql_given('c.' + cell)} then c.{cell} end"

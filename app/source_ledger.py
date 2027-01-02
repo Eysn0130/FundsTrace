@@ -3,7 +3,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal, localcontext
-from functools import cache, lru_cache
+from functools import cache, cached_property, lru_cache
 import hashlib
 import json
 import os
@@ -298,10 +298,19 @@ def install_source_views(connection):
         account_column integer,account_value varchar,card_column integer,card_value varchar,
         joined_column integer,joined_value varchar,joined_shape varchar,key_from varchar,others_json varchar,
         primary key(case_id,source_id,record_no,side))""")
-    # The own cards a restored case's originals listed under a heading that does not say whose they are (mirror_cards):
-    # the cells above do not travel with a case package.
+    # The own cards a restored case's originals listed under a heading that does not say whose they are (mirror_cards),
+    # where its package was written before the cells above travelled with it.
     connection.execute("""create table if not exists restored_own_cards (
         case_id integer not null,account varchar not null,card varchar not null,primary key(case_id,account,card))""")
+    # And the files of such a package that may have had cells: the case asks for their originals (upgrade_reread).
+    if not connection.execute("select 1 from duckdb_tables() where database_name=current_database() and table_name='restored_without_cells'").fetchone():
+        from . import table_import
+        connection.execute("create table restored_without_cells (case_id integer not null,source_id varchar not null,primary key(case_id,source_id))")
+        # Once, for the cases restored before this was kept: of their files without a cell nobody knows why they have none.
+        connection.execute("""insert into restored_without_cells select case_id,source_id from import_sources s
+            where origin='package' and parser_version in (select unnest(?::varchar[]))
+                and not exists(select 1 from import_identity_cells c where c.case_id=s.case_id and c.source_id=s.source_id)""",
+                           [sorted(table_import.READING_PROFILES)])
     # A counterparty account and card written on the same row, per flow: read
     # through the flows that stand, so a withdrawn source leaves nothing behind.
     # Co-occurrence only: nothing here binds the two numbers.
@@ -1173,6 +1182,70 @@ def _scope(record):
     return (record["source_id"], record["member_path"], e["header_scope"], _book_currency(e), row["self_account"], e["own_card"])
 
 
+class Book(tuple):
+    """The complete rows of one ledger (``_scope``). What every row's balance change asks of all of them is worked out once.
+
+    Asked again for each row, an account of 100,000 rows took hours. ``validate`` keeps the stored times free of an offset,
+    so that they compare as written.
+    """
+
+    @classmethod
+    def of(cls, rows):
+        return rows if isinstance(rows, cls) else cls(rows)
+
+    @staticmethod
+    def _clock(row):
+        source = row["evidence"]["row"]
+        return datetime.fromisoformat(source["trade_time_utc"] or source["trade_time"])
+
+    @cached_property
+    def obstacle(self):
+        """Why no row of this ledger can be placed after another, or None."""
+        if any(row["evidence"]["kind"] == "context" or not row["evidence"]["row"]["trade_time"] for row in self):
+            return "unlocated_source_record"
+        if len({bool(row["evidence"]["row"]["trade_time_utc"]) for row in self}) != 1:
+            return "time_basis_incomparable"
+        return None
+
+    @cached_property
+    def _preceding(self):
+        """For each source time that one row alone has, the single row at the latest earlier time or why there is none."""
+        alone, bound = {}, {}
+        for row in self:
+            stamp = self._clock(row)
+            alone[stamp] = None if stamp in alone else row
+            if row.get("bound_clock"):
+                bound[stamp.date()] = min(stamp, bound.get(stamp.date(), stamp))
+        found, latest = {}, None
+        for stamp in sorted(alone):
+            # A bound clock leaves the order of its day open.
+            if alone[stamp] is None or stamp.date() in bound:
+                found[stamp] = "posting_order_unknown"
+            elif latest is None:
+                found[stamp] = "no_preceding_source_balance"
+            elif alone[latest] is None or latest.date() in bound and bound[latest.date()] < latest:
+                found[stamp] = "posting_order_unknown"
+            else:
+                found[stamp] = alone[latest]
+            latest = stamp
+        return found
+
+    def preceding(self, row):
+        """The row before ``row``, which may be another copy of one held here, or the reason there is none."""
+        return self._preceding.get(self._clock(row), "posting_order_unknown")
+
+    @cached_property
+    def _places(self):
+        places = {}
+        for row in self:
+            places.setdefault(row["source_row"], row)
+        return places
+
+    def at(self, source_row):
+        """The first row held for this physical row."""
+        return self._places[source_row]
+
+
 def _balance_change(target, group, *, unlocated=False):
     e = target["evidence"]
     row = e["row"]
@@ -1190,29 +1263,14 @@ def _balance_change(target, group, *, unlocated=False):
             delta = money_decimal(row["balance"]) - money_decimal(e["balance_before"])
         return {**result, "status": "observed", "difference": format(delta, ".2f"),
                 "before": e["balance_before"], "basis": "same_entry_source_balances"}
-    if unlocated or any(item["evidence"]["kind"] == "context" for item in group):
+    book = Book.of(group)
+    if unlocated or not row["trade_time"]:
         return {**result, "reason": "unlocated_source_record"}
-    if not row["trade_time"] or any(not item["evidence"]["row"]["trade_time"] for item in group):
-        return {**result, "reason": "unlocated_source_record"}
-    bases = {bool(item["evidence"]["row"]["trade_time_utc"]) for item in group}
-    if len(bases) != 1:
-        return {**result, "reason": "time_basis_incomparable"}
-    def clock(item):
-        source = item["evidence"]["row"]
-        return datetime.fromisoformat(source["trade_time_utc"] or source["trade_time"])
-    stamp = clock(target)
-    peers = [item for item in group if clock(item) == stamp]
-    if len(peers) != 1 or any(item.get("bound_clock") and clock(item).date() == stamp.date() for item in group):
-        return {**result, "reason": "posting_order_unknown"}
-    earlier = [item for item in group if clock(item) < stamp]
-    if not earlier:
-        return {**result, "reason": "no_preceding_source_balance"}
-    latest = max(map(clock, earlier))
-    previous = [item for item in earlier if clock(item) == latest]
-    if len(previous) != 1 or any(item.get("bound_clock") and clock(item) < latest
-                                 and clock(item).date() == latest.date() for item in group):
-        return {**result, "reason": "posting_order_unknown"}
-    previous = previous[0]
+    if book.obstacle:
+        return {**result, "reason": book.obstacle}
+    previous = book.preceding(target)
+    if type(previous) is str:
+        return {**result, "reason": previous}
     before = previous["evidence"]["row"]["balance"]
     if before is None:
         return {**result, "reason": "preceding_balance_missing"}
@@ -1244,6 +1302,7 @@ def information(case_id, ids):
     for record in records:
         if record["evidence"]["direction"] != "unknown":
             groups[_scope(record)].append(record)
+    groups = defaultdict(Book, ((scope, Book(rows)) for scope, rows in groups.items()))
     from .table_cancellation_links import active_support_sql
     members = sorted({(record["source_id"], record["member_path"]) for record in records})
     unlocated = {(row["source_id"], row["member_path"]) for row in db.q_raw(f"""
@@ -1733,16 +1792,17 @@ _STILL_SUSPECT = f"""{_UNPAIRED} and not (coalesce(json_extract_string(r.details
 _UNPROVED_ROLES = ("clock_order", "cited_rival", "unproved_return", "reopened_status", "reversal", "reversed", "print_beside", "other_purpose", "mentioned")
 
 
-def _marked_sql():
+def _bears_mark_sql(named, reason):
     """Whether a record ``r`` bears a mark that leaves open whether its money moved: a reversal nobody could pair, a payment
     that one may take back, an adjustment beside an equal payment. Not one that only says which of two equal payments came
-    back, nor the one note of a table whose code nobody explains."""
-    from .table_amount_sign import EQUAL_BESIDE, MINUS_REASON, NAMED_BESIDE, ONE_CODE, SUSPECT_FIELD, SUSPECT_REASON_FIELD, TAKEN_BACK
-    reason = f"coalesce(json_extract_string(r.details_json,'$.{SUSPECT_REASON_FIELD}'),'')"
+    back, nor the one note of a table whose code nobody explains. ``_STILL_SUSPECT`` has to hold beside it. ``named``:
+    whether its notes hold SUSPECT_FIELD; ``reason``: what they say under SUSPECT_REASON_FIELD."""
+    from .table_amount_sign import EQUAL_BESIDE, MINUS_REASON, NAMED_BESIDE, ONE_CODE, TAKEN_BACK
+    reason = f"coalesce({reason},'')"
     ends = {text.rpartition("，")[2] for text in (NAMED_BESIDE, EQUAL_BESIDE, ONE_CODE)}
-    return f"""(contains(r.details_json,'"{SUSPECT_FIELD}"') and r.disposition in ('imported','duplicate')
+    return f"""({named} and r.disposition in ('imported','duplicate')
         and not starts_with({reason},'{TAKEN_BACK}') and {reason}<>'{MINUS_REASON}'
-        and {" and ".join(f"not ends_with({reason},'{text}')" for text in sorted(ends))} and {_STILL_SUSPECT})"""
+        and {" and ".join(f"not ends_with({reason},'{text}')" for text in sorted(ends))})"""
 
 
 def may_leave_with(case_id, questions):
@@ -1783,7 +1843,7 @@ def _currency_twins(case_id):
 
 def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
     """The active rows holding a registered question, answered or not. ``flow_ids``: only these records."""
-    from .table_amount_sign import CURRENCY_FIELD, DIRECTION_ASKED_BY, OPEN_ROW, QUESTION
+    from .table_amount_sign import CURRENCY_FIELD, DIRECTION_ASKED_BY, OPEN_ROW, QUESTION, SUSPECT_FIELD, SUSPECT_REASON_FIELD
     from .table_cancellation_links import active_support_sql
     from .table_question_scope import ALSO_OWNER, ALSO_SCALE, OWNER, SCALE
     # What one print of a posting asks is asked of the print that is kept, whichever was read first.
@@ -1793,35 +1853,56 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
     chosen, scope = [], ""
     if flow_ids is not None:
         prints = {*flow_ids, *(row["flow_id"] for row in twins if row["kept_id"] in flow_ids)}
-        chosen, scope = [case_id, sorted(prints)], """and (source_id,record_no) in (select (source_id,source_row) from flow_sources
-                where case_id=? and flow_id in (select unnest(?::bigint[])))"""
+        chosen, scope = [case_id, sorted(prints)], """and coalesce((source_id,record_no) in (select (source_id,source_row) from flow_sources
+                where case_id=? and flow_id in (select unnest(?::bigint[]))),false)"""
     # An unresolved cross-file return can change whether each payment counts. Ask it in this
     # revision only, without putting a later file's question in the original import journal.
-    # The journal is read once, here; everything after starts from the few rows found.
+    # The journal is read once, here, and its notes end here: what the questions need of them is taken out before anything
+    # is joined. A question of a whole table marks every row, and a million notes are 2 GB, all the database may hold.
+    # One expression takes it all out, since each holds a parsed copy of a block of notes on every thread.
+    # ``coalesce`` keeps the journal streaming past the chosen records: a bare ``in`` may hold the journal instead.
     # A return that the other account's statement contests counts and no longer asks (``cited_receipt``), whether its own file
     # held it beside the payment or printed it alone: the order of the files must not decide what is confirmed.
-    marked = f"({_marked_sql()} and not coalesce(answered,false))"
     extra = "table_question_" if dependencies else "table_question_also_"
-    return db.q_raw(f"""with asked as materialized (
+    keys = (QUESTION, ALSO_OWNER, OWNER, ALSO_SCALE, SCALE, CURRENCY_FIELD, OPEN_ROW, DIRECTION_ASKED_BY, SUSPECT_REASON_FIELD,
+            "reversal_role", "possible_reversal_pair")
+    paths = ",".join(f"'$.{key}'" for key in keys)
+    holds = lambda key: f"notes[{keys.index(key) + 1}] is not null"  # A JSON null is one that is there.
+    said = lambda key: f"json_extract_string(notes[{keys.index(key) + 1}],'$')"
+    return db.q_raw(f"""with picked as materialized (
+            select case_id,source_id,record_no,member_path,source_row,disposition,contains(details_json,'"{QUESTION}"') asks,
+                contains(details_json,'"{extra}') of_table,contains(details_json,'"{SUSPECT_FIELD}"') named,
+                json_extract(details_json,[{paths}]) notes
+            from import_records
+            where case_id=? and disposition in ('unresolved','imported','duplicate','non_transaction')
+                and (contains(details_json,'"{QUESTION}"') or contains(details_json,'"{extra}') or contains(details_json,'"{SUSPECT_FIELD}"')
+                    or (source_id,record_no) in (select (source_id,record_no) from case_reversals
+                        where case_id=? and not paired and role in {_UNPROVED_ROLES})) {scope}
+        ), noted as (
+            select case_id,source_id,record_no,member_path,source_row,disposition,asks,of_table,
+                {_bears_mark_sql("named", said(SUSPECT_REASON_FIELD))} bears,
+                json_extract_string({said(QUESTION)},'$.field') asked_field,
+                {holds(ALSO_OWNER)} or ({dependencies} and {holds(OWNER)}) owner_open,
+                {holds(ALSO_SCALE)} or ({dependencies} and {holds(SCALE)}) scale_open,
+                {said(CURRENCY_FIELD)} currency,
+                case when disposition='unresolved' then
+                    try_cast(json_extract_string({said(OPEN_ROW)},'$.again') as bigint) end again,
+                case when disposition='unresolved' then try_cast({said(DIRECTION_ASKED_BY)} as bigint) end asks_at,
+                json_object('reversal_role',{said("reversal_role")},
+                    'possible_reversal_pair',{said("possible_reversal_pair")})::varchar details_json
+            from picked r
+        ), marks as materialized (
+            select r.*,bears and {_STILL_SUSPECT} suspect from noted r
+        ), asked as materialized (
             select source_id,record_no,member_path,source_row,disposition,coalesce(reopened,false) reopened,
-                coalesce(beside,false) or not coalesce(uncertain,false) and not contains(details_json,'"{QUESTION}"') and {marked} marked,
-                case when uncertain then 'status'
-                     else coalesce(json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field'),
-                                   case when {marked} then 'status' end) end field,
-                json_exists(details_json,'$.{ALSO_OWNER}') or ({dependencies} and json_exists(details_json,'$.{OWNER}')) owner_open,
-                json_exists(details_json,'$.{ALSO_SCALE}') or ({dependencies} and json_exists(details_json,'$.{SCALE}')) scale_open,
-                json_extract_string(details_json,'$.{CURRENCY_FIELD}') currency,
-                case when disposition='unresolved' then
-                    try_cast(json_extract_string(json_extract_string(details_json,'$.{OPEN_ROW}'),'$.again') as bigint) end again,
-                case when disposition='unresolved' then
-                    try_cast(json_extract_string(details_json,'$.{DIRECTION_ASKED_BY}') as bigint) end asks_at
-            from import_records r left join (
+                coalesce(beside,false) or not coalesce(uncertain,false) and not asks and suspect and not coalesce(answered,false) marked,
+                case when uncertain then 'status' else coalesce(asked_field,case when suspect and not coalesce(answered,false) then 'status' end) end field,
+                owner_open,scale_open,currency,again,asks_at
+            from marks r left join (
                 select case_id,source_id,record_no,role<>'cited_receipt' uncertain,role='cited_receipt' answered,role in ('cited_rival','reopened_status') reopened,
                     role in ('reversal','reversed','print_beside','other_purpose','mentioned') beside from case_reversals
                 where not paired and role in {(*_UNPROVED_ROLES, 'cited_receipt')}) using(case_id,source_id,record_no)
-            where case_id=? and (uncertain or contains(details_json,'"{QUESTION}"') or contains(details_json,'"{extra}') or {marked})
-                and disposition in ('unresolved','imported','duplicate','non_transaction')
-                and {_UNPAIRED} {scope}
+            where (uncertain or asks or of_table or suspect and not coalesce(answered,false)) and {_UNPAIRED}
         ), twins as (
             select unnest(?::bigint[]) flow_id,unnest(?::bigint[]) kept_id,unnest(?::varchar[]) currency
         ), standing as materialized (
@@ -1842,7 +1923,7 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
         from standing s left join flows f on f.case_id=? and f.id=s.flow_id
         where s.disposition not in ('imported','duplicate') and not s.reopened or s.flow_id in (select id from counted)
         order by s.source_id,s.record_no,s.flow_id""",
-        [case_id, *chosen, *([row[key] for row in twins] for key in ("flow_id", "kept_id", "currency")), *[case_id] * 3])
+        [case_id, case_id, *chosen, *([row[key] for row in twins] for key in ("flow_id", "kept_id", "currency")), *[case_id] * 3])
 
 
 def _payments_of(case_id, flow_ids):
