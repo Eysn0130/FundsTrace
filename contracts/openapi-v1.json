@@ -14330,7 +14330,9 @@
           "field": {
             "enum": [
               "unit",
-              "orientation"
+              "orientation",
+              "written_currency",
+              "booked_currency"
             ],
             "title": "Field",
             "type": "string"

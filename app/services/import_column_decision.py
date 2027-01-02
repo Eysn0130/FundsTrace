@@ -33,7 +33,7 @@ from contextlib import ExitStack
 from datetime import datetime, timezone
 import json
 
-from app import db, table_import
+from app import db, table_currency_answer, table_import
 
 from .cases import ServiceError
 from .decisions import import_agreement
@@ -102,6 +102,8 @@ def region_readings(request):
             (item["member_path"], item["table"]): item["value"]
             for item in answers if item.get("field") == ACCOUNT}
         found["table_orders"] = {(item["member_path"], item["table"]): item["value"] for item in answers if item.get("field") == ORIENTATION}
+        found["table_currencies"] = {(item["member_path"], *item["key"], *([item["table"]] if item["key"] == ["original"] else [])): item["value"]
+                                     for item in answers if item.get("field") in table_currency_answer.FIELDS}
         found["table_units"] = {(item["member_path"], item["table"]): (item["value"], item["except"]) for item in answers if item.get("field") == UNIT}
         found["row_counts"] = {(item["member_path"], item["source_row"]): item["value"] for item in answers if item.get("field") == STATUS}
     return found or None

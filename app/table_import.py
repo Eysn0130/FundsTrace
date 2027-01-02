@@ -38,7 +38,7 @@ from .table_mapping import (
     payer_bank_identifier, reported_counter_bank_name_header,
 )
 from . import balance_chain, flow_remarks, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
-from . import table_amount_sign, table_question_scope, table_second_part, table_status
+from . import table_amount_sign, table_currency_answer, table_question_scope, table_second_part, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import original_currency, reversal_spelling, table_quotes, table_row_doubts, table_structure_reading
 from . import feedback_limits, long_number_reading, owed_tables, native as _statement_native
@@ -15255,6 +15255,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         currencies.append(block)
     if len(currencies) == 1 and (told := next((item["source_name"] for item in currency_candidates if item.get("told")), None)):
         notes["currency_basis"] = TOLD_CURRENCY_BASIS.format(told)
+    if said := next((item["said"] for item in currency_candidates if item.get("said")), None):
+        notes["currency_basis"] = said
     if not currencies and not open_currency and not default_cny and not blank_cny and (
             required_currency or amount is not None and amount != 0 and not observation_only):
         issues.append("invalid_currency")
@@ -16119,10 +16121,11 @@ class _PairReading(typing.NamedTuple):
     yen: bool = False
 
 
-def _original_reading(pair, row, number, candidates, foreign_note, yen_note):
+def _original_reading(pair, row, number, candidates, foreign_note, yen_note, said=None):
     """How the pair has this row read, or None where it reads as it is written. ``foreign_note``: something
     beside the table names a foreign currency, so CNY is not taken for want of another;
-    ``yen_note``: the yen, whose sign is ¥ too."""
+    ``yen_note``: the yen, whose sign is ¥ too. ``said``: what the user says where nothing proves it
+    (``table_currency_answer``)."""
     moved = pair.moved(row)
     # A row whose date the reading above did not know is proved by nothing: it is not read as if there were no pair.
     meaning = pair.meanings.get(pair.own(row, number), original_currency.Meaning(original_currency.OPEN))
@@ -16151,6 +16154,9 @@ def _original_reading(pair, row, number, candidates, foreign_note, yen_note):
         booked = None
     if booked and foreign and (source == original_currency.DEFAULT or booked == "CNY" and _foreign_money_format(row, candidates)):
         booked = None
+    told = not booked and said and said != table_currency_answer.AS_ORIGINAL
+    if told:
+        booked, source = said, original_currency.NAMED
 
     def in_currency(currency):
         changed = list(row)
@@ -16161,7 +16167,8 @@ def _original_reading(pair, row, number, candidates, foreign_note, yen_note):
     if booked:
         why = ("本格金额写明人民币" if marked else "本行单位写明币种" if unit_names else f"“{heading}”自己写明币种" if pair.named
                else f"余额按“{heading}”变动，{_ORIGINAL_SOURCES[source]}")
-        details = {"currency_basis": f"{lead}{why}，本行按“{heading}”计，币种为{booked}"}
+        details = {"currency_basis": table_currency_answer.basis(("original",), booked) if told else
+                   f"{lead}{why}，本行按“{heading}”计，币种为{booked}"}
         if original is not None and not unscaled:
             details.update(source_transaction_amount=format(abs(original), ".2f"),
                            source_transaction_currency=written or "CNY")
@@ -16175,7 +16182,7 @@ def _original_reading(pair, row, number, candidates, foreign_note, yen_note):
         if foreign:
             return _PairReading(row, {}, held=f"{lead}本行“{name}”空着，“{heading}”的币种不能确认，金额待核。")
         return _PairReading(in_currency("CNY"), {
-            "currency_basis": f"{lead}本行“{name}”空着，“{heading}”没有写币种，按人民币计"}, asked=True, default=True)
+            "currency_basis": f"{lead}本行“{name}”空着，“{heading}”没有写币种，按人民币计"}, asked=not said, default=True)
     if unscaled and meaning.kind != original_currency.ORIGINAL:
         return _PairReading(row, {}, held=f"{lead}本行另写有“{heading}”的单位，“{name}”是否同一单位不能确认，金额待核。")
     if any(item.get("unit_disproved") for item, _ in moved):
@@ -16188,7 +16195,8 @@ def _original_reading(pair, row, number, candidates, foreign_note, yen_note):
             changed = _with_cell(changed, item["index"], abs(original).copy_sign(amount) / item["factor"])
     proved = meaning.kind == original_currency.ORIGINAL
     why = f"余额按“{name}”变动" if proved else f"“{heading}”没有写币种，余额也证明不了"
-    return _PairReading(changed, {"currency_basis": f"{lead}{why}，本行按“{name}”计"}, asked=not proved, resized=True)
+    return _PairReading(changed, {"currency_basis": table_currency_answer.basis(("original",), said) if said and not proved else
+                                  f"{lead}{why}，本行按“{name}”计"}, asked=not proved and not said, resized=True)
 
 
 @functools.lru_cache(256)
@@ -17571,7 +17579,10 @@ class _RegionReadings:
     """The frozen readings of one parse besides its column uses, and which of them met their region."""
 
     def __init__(self, units, day_orders, header_rows, flag_values, row_directions, party_uses=None, table_accounts=None, row_counts=None,
-                 table_units=None, table_orders=None):
+                 table_units=None, table_orders=None, table_currencies=None):
+        self.table_currencies = {}   # {member: {what it leaves open: the currency said}}
+        for (path, *asked), value in (table_currencies or {}).items():
+            self.table_currencies.setdefault(path, {})[tuple(asked)] = value
         self.row_counts = dict(row_counts or {})
         self.table_units = dict(table_units or {})
         self.table_orders = dict(table_orders or {})
@@ -17592,6 +17603,7 @@ class _RegionReadings:
         self.wanted.update(("owner", key) for key in self.table_accounts if len(key) > 2)
         self.wanted.update(("scale", key) for key in self.table_units)
         self.wanted.update(("order", key) for key in self.table_orders)
+        self.wanted.update(("currency", path) for path in self.table_currencies)
         self.met = set()
         self.unit_heads = {}  # (member, headings): the units answered for them, {} where none are
 
@@ -17710,7 +17722,7 @@ _REGION_READINGS = contextvars.ContextVar("region_readings", default=None)
 
 @contextlib.contextmanager
 def region_readings(units=None, day_orders=None, header_rows=None, flag_values=None, row_directions=None, party_uses=None,
-                    table_accounts=None, row_counts=None, table_units=None, table_orders=None):
+                    table_accounts=None, row_counts=None, table_units=None, table_orders=None, table_currencies=None):
     """Read with frozen answers to what the source leaves open in one region; rows and columns from 1.
 
     ``units``: {(member_path, header_row): {column: a word of _UNIT}}, for a money column whose heading
@@ -17734,8 +17746,8 @@ def region_readings(units=None, day_orders=None, header_rows=None, flag_values=N
     prove the other order, or an answer whose region the source does not have raise ModelColumnError; a
     row under a note on units stays held unless the note writes exactly the units answered.
     """
-    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses, table_accounts, row_counts, table_units, table_orders)
-    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses or readings.table_accounts or readings.row_counts or readings.table_units or readings.table_orders else None)
+    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses, table_accounts, row_counts, table_units, table_orders, table_currencies)
+    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses or readings.table_accounts or readings.row_counts or readings.table_units or readings.table_orders or readings.table_currencies else None)
     try:
         yield
     finally:
@@ -17834,6 +17846,15 @@ def _stated_units(candidates, path, header_row, headers, rows, profile, seen):
         raise ModelColumnError("同一表区还有未写明单位的金额列")
     readings.met.add(("unit", (path, header_row)))
     return candidates
+
+
+def _stated_currencies(path):
+    """The user's word on the currencies this sheet or file leaves open (``region_readings``)."""
+    readings, member = _REGION_READINGS.get(), _member_path(path)
+    given = readings.table_currencies.get(member, {}) if readings else {}
+    if given:
+        readings.met.add(("currency", member))
+    return table_currency_answer.Told(given)
 
 
 def _stated_order(path, header_row):
@@ -22452,7 +22473,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 pair = original_pairs[pair_header]
                 paired = (_original_reading(pair, with_units(row, index), index, row_money_candidates, bool(
                     preamble_foreign_row or preamble_blank_row or preamble_withhold or forced or foreign_elsewhere),
-                                            bool(preamble_yen_row or yen_forced))
+                                            bool(preamble_yen_row or yen_forced),
+                                            _stated_currencies(sheet["path"]).original(document["header_rows"][-1]))
                           if pair is not None and not _booked_amount(row, headers, row_money_candidates,
                                                                      declared_account_currency,
                                                                      accounts=account_currencies[pair_header]) else None)
@@ -22490,6 +22512,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     row_money_candidates = _without_minus(row_money_candidates, told)
                     reading = read_row(_with_cell(money_row, adopted["column"], adopted["amount"]) if adopted and adopted["column"] is not None
                                        else money_row)
+                said_currencies = _stated_currencies(sheet["path"])
+                if said_currency := said_currencies.of(reading[0]):
+                    if said_currency[1] == table_currency_answer.AS_WRITTEN:
+                        reading = (table_currency_answer.left(reading[0], said_currency[0]), *reading[1:])
+                    else:
+                        row_money_candidates = table_currency_answer.candidates(row_money_candidates, *said_currency)
+                        reading = read_row(_with_cell(money_row, adopted["column"], adopted["amount"]) if adopted and adopted["column"] is not None
+                                           else money_row)
                 outcome, row_candidates, row_reference_policy, interpreter, options = reading
                 direction_excerpts = ()
                 if check_direction_declaration:
@@ -22667,7 +22697,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # blank or a ¥ currency cell.
                 format_column = (_foreign_money_format(row, row_candidates) if result is not None
                                  and parsed_details.get("currency_basis") in FORMAT_CHECKED_CNY_BASES else None)
-                question, open_currency = None, False
+                question, open_currency, said_line = None, False, None
                 if result is not None and parsed_details.get("currency_basis") == DEFAULT_CNY_BASIS:
                     # No currency column is bound. A currency-like column left
                     # unbound is read on this row: any value but CNY holds the
@@ -22736,19 +22766,19 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                       # Which of two amounts was read, and in which currency, was told by the pair itself.
                       and not paired
                       and not (table_structure_reading.exported_codes() and (parsed_details.get("currency_basis") or "").startswith(
-                          (OPEN_CURRENCY_BASIS, FLAG_CURRENCY_BASIS, TOLD_OPEN_CURRENCY_BASIS[:5])))
+                          (OPEN_CURRENCY_BASIS, FLAG_CURRENCY_BASIS, TOLD_OPEN_CURRENCY_BASIS[:5], table_currency_answer.LEFT)))
                       and not (sign_reading and _booked_amount(row, headers, row_candidates, declared_account_currency))):
                     # Two foreign currencies contradict each other alike; a card's booked currency is told apart below.
                     question = currency_questions.get(block_line)
                     currency_reason = f"本段账号处写明的币种（{block_currency}）与原列不一致，金额待核。"
                 elif (currency_regions and result is not None and result["currency"] and not paired
-                      and not (parsed_details.get("currency_basis") or "").startswith((OPEN_CURRENCY_BASIS, FLAG_CURRENCY_BASIS, TOLD_OPEN_CURRENCY_BASIS[:5]))
+                      and not (parsed_details.get("currency_basis") or "").startswith((OPEN_CURRENCY_BASIS, FLAG_CURRENCY_BASIS, TOLD_OPEN_CURRENCY_BASIS[:5], table_currency_answer.LEFT))
                       and (told := region_currency(index, result["currency"], row_candidates, parsed_details.get("currency_basis") in BLANK_LIKE_CNY_BASES))
                       and not (sign_reading and _booked_amount(row, headers, row_candidates, declared_account_currency))):
                     # 美元 above and CNY or HKD in the column; 外币 above goes with any foreign one.
                     question = title_question(told[0])
                     currency_reason = said_where(told[0]) + "写明的币种与原列不一致，金额待核。"
-                elif (no_yuan_written and result is not None and result["currency"] == "CNY" and currency_items
+                elif (no_yuan_written and not said_currency and result is not None and result["currency"] == "CNY" and currency_items
                       and all(_names_no_currency(_value(row, item)) for item in currency_items)
                       and (small_table or every_row_says is not None or sheet["path"] in named_foreign and not yuan_said)):
                     question = _currency_question(small_table, raw_rows[small_table - 1]) if small_table else None
@@ -22769,10 +22799,24 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                           **({unit_statement_reading.CURRENCY_QUESTION_FIELD: question} if question else {}))
                     parsed_details.pop("source_ledger_evidence", None)
                     currency_reason = None
+                    if said_line := said_currencies.line(parsed_details):
+                        # Read as the table would be if it had a currency column that says so.
+                        row_money_candidates = table_currency_answer.candidates(row_money_candidates, *said_line)
+                        said = read_row(_with_cell(money_row, adopted["column"], adopted["amount"]) if adopted and adopted["column"] is not None
+                                        else money_row)[0]
+                        for field in (unit_statement_reading.CURRENCY_QUESTION_FIELD, "reason"):
+                            parsed_details.pop(field, None)
+                        result, open_currency = said[0], False
+                        parsed_details.update(said[3])
                 open_writing = result["currency"] if result is not None and result["currency"] not in _ISO_CURRENCIES else ""
                 booked = (_booked_amount(row, headers, row_candidates, told_currency if told_currency is not None else declared_account_currency if in_block else "", open_writing,
                                          account_currencies[pair_header])
                           if sign_reading and result is not None and not currency_reason else None)
+                if said_line and booked and (booked[3] or not booked[1] and booked[2] is None):
+                    booked = (booked[0], said_line[1], None, False)
+                said_booked = said_currencies.cell(booked[1]) if booked and booked[1] not in _ISO_CURRENCIES else None
+                if said_booked and said_booked[1] != table_currency_answer.AS_WRITTEN:
+                    booked = (booked[0], said_booked[1], *booked[2:])
                 if open_currency and booked:
                     if open_currency := booked[3] or not booked[1] and booked[2] is None:
                         # No currency is written for the booked amount either: CNY would only be its default.
@@ -22836,7 +22880,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         del parsed_details[OPEN_CURRENCY]
                         parsed_details.pop(table_amount_sign.QUESTION, None)  # The booked one answers it.
                     unread = currency_value is not None and currency_value not in _ISO_CURRENCIES
-                    if unread and currency_column is not None:
+                    if unread and said_booked:
+                        parsed_details["currency_basis"] = table_currency_answer.basis(*said_booked)
+                    elif unread and currency_column is not None:
                         parsed_details[OPEN_CURRENCY] = currency_value
                         parsed_details["currency_basis"] = f"{OPEN_CURRENCY_BASIS}（入账币种原格：{currency_value}）"
                         parsed_details.setdefault(table_amount_sign.QUESTION, table_amount_sign.question(
@@ -22846,6 +22892,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                           source_transaction_currency=result["currency"],
                                           currency_basis=UNBOUND_CURRENCY_BASIS if open_currency else (
                                               parsed_details["currency_basis"] if unread else BOOKED_CURRENCY_BASIS))
+                    if said_line or said_booked:
+                        parsed_details["currency_basis"] = table_currency_answer.basis(*(said_line or said_booked))
                     if currency_value is None:
                         # What moved on the account is in a unit its currency cell writes and nobody can read.
                         result, disposition, reason = None, "unresolved", "invalid_currency"
