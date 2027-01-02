@@ -1034,6 +1034,14 @@ class PartyColumn(ContractModel):
     use: Literal["account", "name", "both", "none"]
 
 
+class MemberMapping(ContractModel):
+    """The columns the user chose for one file of an archive, as the whole mapping of that file alone; a null
+    mapping returns it to the automatic reading. Files not named keep what was chosen for them before."""
+    member_path: ReadyMember
+    mode: Literal["A", "B"]
+    mapping: dict[str, str] | None
+
+
 class RowDirection(ContractModel):
     """One original row whose direction its source leaves open, and what the user says; null takes the answer back."""
     member_path: ReadyMember
@@ -1116,6 +1124,8 @@ class RepreviewRequest(ContractModel):
     direction_values: list[DirectionValues] | None = Field(default=None, max_length=64)
     # Repreview only: every open column the user has explained, so that leaving one out withdraws it.
     party_columns: list[PartyColumn] | None = Field(default=None, max_length=64)
+    # Repreview only: the columns chosen for single files of an archive.
+    member_mappings: list[MemberMapping] | None = Field(default=None, min_length=1, max_length=64)
 
 
 class CommitRequest(RepreviewRequest):

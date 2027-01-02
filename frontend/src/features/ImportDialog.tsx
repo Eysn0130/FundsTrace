@@ -7,7 +7,7 @@ import { linkAbortSignal } from '../panel/cancellation';
 import type { FundsCaseClientV1, FundsCaseContextV1, FundsHostActionsV1 } from '../panel/host';
 import { captureDroppedFiles } from '../lib/directory-files';
 import { feedbackReason, unresolvedCount, ResolutionSummary, TableSummary, FeedbackSummary, ImportRecordEvidence, memberFigures } from './ImportDetails';
-import { amountUnread, createImportWorkflow, hasFixedPdfLayout, type ImportState, type ImportWorkflow, type ImportItem } from './import-workflow.mjs';
+import { amountUnread, createImportWorkflow, hasFixedPdfLayout, isPacked, packedMapping, type ImportState, type ImportWorkflow, type ImportItem } from './import-workflow.mjs';
 import { buildImportTree, firstImportFile, importIcon, type ImportTreeNode } from './import-tree';
 import { ImportIcon, ImportTree, filesBookedNothing, filesUnread, importState, type ImportTreeDestination } from './ImportTree';
 import { ImportDataPreview } from './ImportDataPreview';
@@ -270,6 +270,12 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
   const mappingEditor = useRef<HTMLDetailsElement>(null);
   const mappingRows = evidence.length ? evidence : !classified && inspectable ? Object.entries(item?.mapping ?? {}).map(([field, column]) => ({ field, column, basis: '' } as Record<string, string>)) : [];
   const reviewMember = selected?.memberPaths.length===1 ? selected.memberPaths[0] : undefined;
+  // Inside an archive the columns are those of the one file chosen; its choice never reaches the other files.
+  const packed = isPacked(preview), packedFile = packed ? packedMapping(item!, reviewMember) : undefined;
+  const mapped = !item ? undefined : packed ? packedFile : { mode: item.mode, mapping: item.mapping, columns: preview?.columns ?? [] };
+  const remap = (mode: 'A' | 'B', mapping: Record<string, string>) => item && flow?.edit(item.id, packedFile
+    ? { memberMappings: [...(item.memberMappings ?? []).filter(row => row.member_path !== packedFile.member_path), { member_path: packedFile.member_path, mode, mapping }] }
+    : { ...(mode !== item.mode ? { mode } : {}), mapping });
   const reviewIssue = preview?.layout_review_issue;
   const currentIssue = !complete && !item?.dirty && reviewIssue
     && (!reviewMember || reviewMember === reviewIssue.member_path) ? reviewIssue : undefined;
@@ -449,12 +455,13 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
                 (control ?? editor.querySelector('select'))?.focus();
               }} />
             {!complete && (preview?.automatic !== true || !!item.resume || item.phase === 'ready') && !preview?.feedback && !amountUnread(preview?.table_summary)
-              && !(!preview?.columns.length && preview?.table_summary?.documents?.some(headingWithoutMoney)) && <details ref={mappingEditor} className="ft-mapping-edit"><summary>调整字段映射</summary><label className="mode-field">文件类型<select aria-label="流水文件类型" disabled={readonly} value={item.mode} onChange={event => { const mode = event.target.value as 'A' | 'B'; flow?.edit(item.id, { mode, mapping: Object.fromEntries(Object.entries(item.mapping).filter(([field]) => modeFields[mode].has(field))) }); }}><option value="A">双边流水（付款方 → 收款方）</option><option value="B">单账户流水（本方与交易对手）</option></select></label><div className="ft-mapping-scroll ft-mapping-controls" role="region" tabIndex={0} aria-label="调整映射，可上下左右滚动">{(item.mode === 'A' ? fieldsA : fieldsB).map(field => field === '_time2' ? clockField : field).map(field => <label key={field}>{field === clockField ? fieldNames._time2 : fieldNames[field]}<small>{importFieldRequirement(field, item.mode, item.mapping).note}</small><select data-field={field} aria-label={`映射${field === clockField ? fieldNames._time2 : fieldNames[field]}`} disabled={readonly} value={item.mapping[field] || ''} onChange={event => {
-              const mapping = { ...item.mapping };
+              && !(!preview?.columns.length && preview?.table_summary?.documents?.some(headingWithoutMoney)) && mapped && <details ref={mappingEditor} className="ft-mapping-edit"><summary>调整字段映射</summary><label className="mode-field">文件类型<select aria-label="流水文件类型" disabled={readonly} value={mapped.mode} onChange={event => { const mode = event.target.value as 'A' | 'B'; remap(mode, Object.fromEntries(Object.entries(mapped.mapping).filter(([field]) => modeFields[mode].has(field)))); }}><option value="A">双边流水（付款方 → 收款方）</option><option value="B">单账户流水（本方与交易对手）</option></select></label><div className="ft-mapping-scroll ft-mapping-controls" role="region" tabIndex={0} aria-label="调整映射，可上下左右滚动">{(mapped.mode === 'A' ? fieldsA : fieldsB).map(field => field === '_time2' ? clockField : field).map(field => <label key={field}>{field === clockField ? fieldNames._time2 : fieldNames[field]}<small>{importFieldRequirement(field, mapped.mode, mapped.mapping).note}</small><select data-field={field} aria-label={`映射${field === clockField ? fieldNames._time2 : fieldNames[field]}`} disabled={readonly} value={mapped.mapping[field] || ''} onChange={event => {
+              const mapping = { ...mapped.mapping };
               if (event.target.value || !preview?.ready_evidence) mapping[field] = event.target.value;
               else delete mapping[field];
-              flow?.edit(item.id, { mapping });
-            }}><option value="">不使用</option>{preview?.columns.map(column => <option key={column}>{column}</option>)}</select></label>)}</div><label className="ft-supplementary">补充本方账号<input type="text" aria-label="补充本方账号" value={item.selfAccountsText} disabled={readonly} placeholder="可选，逗号分隔" onChange={event => flow?.edit(item.id, { selfAccountsText: event.target.value })} /></label></details>}
+              remap(mapped.mode, mapping);
+            }}><option value="">不使用</option>{mapped.columns.map(column => <option key={column}>{column}</option>)}</select></label>)}</div><label className="ft-supplementary">补充本方账号<input type="text" aria-label="补充本方账号" value={item.selfAccountsText} disabled={readonly} placeholder="可选，逗号分隔" onChange={event => flow?.edit(item.id, { selfAccountsText: event.target.value })} /></label></details>}
+            {packed && !mapped && !!reviewMember && !complete && !readonly && <p>这份文件含多张表或多段表头，如需改选字段，请单独导入该文件。</p>}
             {preview?.reference_policy_available && !complete && <>
               <label className="ft-reference-choice">
                 <input type="checkbox" checked={item.referencePolicy} disabled={readonly} aria-describedby={sourceReference ? referenceHintId : undefined}
