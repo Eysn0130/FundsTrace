@@ -630,9 +630,14 @@ class _RecognizedCSVWidthMismatch(_CSVWidthMismatch):
     """A recognized CSV layout failed its existing strict row-width check."""
 
 
+@lru_cache(maxsize=4096)
+def _plain_spelling(text):
+    return re.sub(r"[\s_\-]+", "", unicodedata.normalize("NFKC", text).strip().lower())
+
+
 def _norm(value):
-    value = unicodedata.normalize("NFKC", str(value)).strip().lower()
-    value = re.sub(r"[\s_\-]+", "", value)
+    # A table asks for its few headings on every row. Only an exact, short str is a key; the version is read each time.
+    value = _plain_spelling(value) if type(value) is str and len(value) <= 64 else _plain_spelling.__wrapped__(str(value))
     # 帐 and 账 are one word: a heading written 对方帐户 is read as 对方账户 wherever headings are compared.
     return value.replace("帐", "账") if "帐" in value and table_structure_reading.exported_codes() else value
 
@@ -2685,6 +2690,8 @@ def _text_field_cell(value):
 
 
 def _cell_present(value):
+    if type(value) is str:
+        return bool(value.strip())
     return (isinstance(value, _WorkbookValue) and (value.formula or value.invalid_type)) or bool(_text(value))
 
 
@@ -5423,7 +5430,9 @@ def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=
     counterparty or number, is a total when its amount is the sum of the rows
     it closes (``sums``); a real transfer is never read so.
     """
-    if table_structure_reading.expanded_headings() and (table_unseen_headings.carried_page(
+    # A carried balance and a named day fill two cells or one.
+    few = sum(map(bool, map(_text, row or ()))) <= 2
+    if few and table_structure_reading.expanded_headings() and (table_unseen_headings.carried_page(
             sys.modules[__name__], row, candidates, previous or bound.get("page_before"))
             or table_unseen_headings.names_the_day_above(sys.modules[__name__], row)):
         return "note"
@@ -5660,6 +5669,12 @@ def _total_word_cell(row, candidates, says=table_structure_reading.total_cell):
 
     ``says`` tells another such word (table_structure_reading.running_total_cell: 总计, 累计).
     """
+    try:
+        # Every such word holds 计, and its tests refuse a text without it. Cells of another type are read one by one.
+        if "计" not in (written := "".join(row or ())) and "計" not in written:
+            return None
+    except TypeError:
+        pass
     taken = {item["index"] for field in ("trade_time", "time_part", *_FOOTER_MONEY_FIELDS, "balance")
              for item in candidates.get(field, ())}
     return next((_text(cell) for index, cell in enumerate(row or ())
@@ -10881,6 +10896,8 @@ def _time(value, *, compact_dated_clock=False, day_month=None):
     A cell a source keeps is read after its import by the current rules, as an import would read it now: without
     them 2026年3月2日10:00:00 was the 21st at midnight to whatever read it again.
     """
+    if type(value) is str and (slot := _WINDOW.get()) and (ready := slot[0].get(value)) is not None:
+        return ready  # The clock every version reads first (_historical_time).
     if not table_structure_reading.parsing():
         with table_structure_reading.reading(True):
             return _time(value, compact_dated_clock=compact_dated_clock, day_month=day_month)
