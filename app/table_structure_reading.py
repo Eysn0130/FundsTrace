@@ -1768,11 +1768,6 @@ def query_answer(cells):
     return bool(cells) and all(len(text := plain(cell).replace("，", ",")) <= 40 and _QUERY_ANSWER.fullmatch(text) for cell in cells)
 
 
-def pinyin_headings():
-    """Whether a heading written in pinyin is read (table_pinyin_headings)."""
-    return VERSION >= 39 and _since(39)
-
-
 def listed_notes():
     """Whether a line without a payment closes on listed wording only, and then anywhere in the table."""
     return VERSION >= 39 and _since(39)
