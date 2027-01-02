@@ -1285,7 +1285,10 @@ class Flows:
         return [one for one in amounts if found and Decimal(one) in found[1] - found[0]]
 
     def _exported(self, db, given, where, params, title, notes):
-        by = given.get("by", "不分组")
+        by, apart = given.get("by", "不分组"), False
+        if by in ("不分组", "对方") and COUPLES.search(self.facts.question):
+            # As in the answer: 本方 2 个账户 is not the payer or payee that was asked for.
+            by, apart = "对方", True
         base, values = _details(given.get("file"), params)
         rows = db.execute(base + f""", chosen as (select *, row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
                 order by flow_no) rn, bool_or(pending) over (partition by coalesce(fact_key,'flow:'||flow_no)) any_pending,
@@ -1297,7 +1300,7 @@ class Flows:
         if len(rows) > EXPORT_ROWS:
             raise Refused(f"符合条件的流水超过 {EXPORT_ROWS} 笔，一个文件放不下。请按时间、对方或金额缩小范围。")
         midnight = self._days_alone(db, [row[:2] for row in rows])
-        grouped, sums = self._grouped(db, by, where, params), {}
+        grouped, sums = self._grouped(db, by, where, params, apart=apart), {}
         alike, lines = _alike(grouped), []
         for one in grouped:
             sides = self._shown(one, alike, by) if one.kind else ("方向未定", "方向未定")

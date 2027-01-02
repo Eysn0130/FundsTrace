@@ -1,6 +1,7 @@
 """Every part of a question that limits its result is in the search behind the answer, or is said first. Synthetic books."""
 from datetime import date
 from decimal import Decimal
+import json
 import re
 
 import pytest
@@ -317,6 +318,22 @@ def test_who_paid_what_one_of_several_holders_received_is_one_question(two_holde
     head, first = shown.split("（本案本方账户")[:2]
     assert "收款方：周测试" in head.splitlines()[-1] and "2026-03-01 至 2026-03-31" in head.splitlines()[-1], shown
     assert "共 2 笔，合计 CNY 800.00" in first and "赵样例" in first and "钱样例" in first, shown
+
+
+@pytest.mark.parametrize("question, couples", [
+    ("把本案全部往来按付款方、收款方汇总，写成一份 Excel 文件。", [
+        ("周测试", "孙样例", "1", "70.00"), ("赵样例", "周测试", "1", "300.00"), ("赵样例", "林合成", "1", "999.00"), ("钱样例", "周测试", "1", "500.00")]),
+    ("把本案全部往来写成一份 Excel 文件。", None)])
+def test_a_file_by_payer_and_payee_names_each_account_of_the_case(two_holders, client, desktop, question, couples):  # noqa: F811
+    grant = register(desktop, binding(client, two_holders))
+    reply = send(desktop, {"method": "tools/call", "grant": grant, "params": {
+        "name": "case_db_export", "arguments": {"conditions": {"by": "对方"}, "each": True}, "question": question}})
+    file = json.loads(reply["content"][0]["text"])
+    assert file["payment_count"] == 4 and sum(Decimal(row[-1]) for row in file["sums"]) == Decimal("1869.00")
+    if couples:
+        assert sorted((row[0], row[1], row[-2], row[-1]) for row in file["sums"]) == sorted(couples)
+    else:
+        assert ["赵样例", "本方 2 个账户"] in [row[:2] for row in file["sums"]]
 
 
 @pytest.mark.parametrize("question", [
