@@ -6,12 +6,13 @@ it. Each rule has its near misses: what must be read, and what must be left to t
 import asyncio
 from decimal import Decimal
 import io
+import time
 
 from fastapi import UploadFile
 import openpyxl
 import pytest
 
-from app import table_movement_units, table_structure_reading, table_unseen_headings
+from app import table_import, table_movement_units, table_structure_reading, table_unseen_headings
 from app.services import imports
 
 OWN, PARTY = "6200990000000000001", "6000990000000000011"
@@ -1256,3 +1257,16 @@ def test_two_clock_columns_that_contradict_each_other_still_wait(upload, second,
     counted, held, _records = upload(["date", "交易时刻", "time of day", *head[1:]],
                                      *([row[0], "12:34", second if at == 0 else "12:34:00", *row[1:]] for at, row in enumerate(rows)))
     assert held == ({1: "conflicting_time"} if waits else {}) and len(counted) == len(rows) - waits
+
+
+def test_a_day_in_every_row_of_a_long_table_takes_no_longer_per_row():
+    """交易日期 beside 交易时间, both written in every row: each row ends a group. Every one of them copied the groups before it."""
+    column = lambda index: {"index": index, "factor": Decimal(1), "unit": "元", "signed": False, "source_name": "列"}
+    candidates = {"trade_time": [column(0), column(1)], "income_amt": [column(2)], "expense_amt": [column(3)], "balance": [column(4)]}
+
+    def seconds(count):
+        rows = [["交易日期", "交易时间", "收入", "支出", "余额"]] + [["2031-01-02", "10:00:00", "1.00", "", f"{at}.00"] for at in range(1, count + 1)]
+        start = time.process_time()
+        assert table_unseen_headings.days_below(table_import, rows, 1, candidates) == {}
+        return time.process_time() - start
+    assert seconds(80_000) < 9 * min(seconds(10_000) for _ in range(3)) * 1.6
