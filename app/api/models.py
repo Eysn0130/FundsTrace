@@ -307,6 +307,8 @@ class Flow(PreviewFlow):
     undecided: bool = Field(default=False, exclude_if=lambda undecided: not undecided)
     # What its originals write in a remark column beside the summary, each under its heading (备注：…).
     source_remarks: str = Field(default="", exclude_if=lambda text: not text)
+    # What the amount rests on where its original writes none and the user said it.
+    amount_basis: str = Field(default="", exclude_if=lambda text: not text)
     source_ledger: SourceLedgerInfo | None = None
     amount: Amount | None
     observation_ids: list[Identifier] = Field(default_factory=list)
@@ -1061,6 +1063,16 @@ class RowDirection(ContractModel):
     direction: Literal["in", "out"] | None
 
 
+class RowAmountChoice(ContractModel):
+    """What a row moved whose original writes no amount, as the user says: "in:25000.50", "out:25000.50", or the amount alone
+    where the row says itself which way (``ways`` "stated"); ``value`` null where the row asks. ``proved``: the answer the
+    printed balances prove. ``note``: why the row asks, or what the answer rests on."""
+    value: str | None
+    ways: list[Literal["in", "out", "stated"]]
+    proved: str | None
+    note: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class RowStatusChoice(ContractModel):
     """Whether a row counts, as the user says; ``value`` null where the row asks. ``against``: what the original, as it is
     read now, says otherwise. ``reason``: why the row asks."""
@@ -1097,6 +1109,8 @@ class RowDirectionItem(ContractModel):
     cells: list[RowCell]
     # Where the original leaves open whether the row counts, and not its direction.
     row_status: RowStatusChoice | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Where the original writes no amount.
+    row_amount: RowAmountChoice | None = Field(default=None, exclude_if=lambda value: value is None)
     # How a row counts while it is asked about, and how many more rows of its table go by the answer.
     counted_as: Literal["in", "out"] | None = Field(default=None, exclude_if=lambda value: value is None)
     covers: int = Field(default=0, exclude_if=lambda value: not value)
@@ -2146,6 +2160,7 @@ class ImportReviewRecord(ImportRecord):
     row_direction: RowDirectionChoice | None = Field(default=None, exclude_if=lambda value: value is None)
     table_account: TableAccountChoice | None = Field(default=None, exclude_if=lambda value: value is None)
     row_status: RowStatusChoice | None = Field(default=None, exclude_if=lambda value: value is None)
+    row_amount: RowAmountChoice | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ImportRowCompareRequest(ContractModel):

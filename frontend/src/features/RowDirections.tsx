@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import type { ImportJob, RowDirectionPage, RowStatusChoice } from '../../../contracts/api-v1';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { ImportJob, RowAmountChoice, RowDirectionPage, RowStatusChoice } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1 } from '../panel/host';
 import { linkAbortSignal } from '../panel/cancellation';
 import { Modal } from '../components/Modal';
@@ -35,6 +35,12 @@ export type RowStatus = RowStatusChoice['value'];
 export async function settleRowStatus(client: FundsCaseClientV1, sourceId: string, { member_path, source_row }: Place, value: RowStatus, signal: AbortSignal): Promise<ImportJob> {
   if (!client.answerImport) throw new Error('当前案件不可编辑，请等待读取完成或重新打开。');
   return finished(client, (await client.answerImport(sourceId, { answers: [{ member_path, source_row, field: 'status', value }] }, signal)).import_id, '是否计入', signal);
+}
+
+/** Say what one original row moved that writes no amount ("in:2500.00", or the amount alone where the row says which way), or take it back. */
+export async function settleRowAmount(client: FundsCaseClientV1, sourceId: string, { member_path, source_row }: Place, value: string | null, signal: AbortSignal): Promise<ImportJob> {
+  if (!client.answerImport) throw new Error('当前案件不可编辑，请等待读取完成或重新打开。');
+  return finished(client, (await client.answerImport(sourceId, { answers: [{ member_path, source_row, field: 'amount', value }] }, signal)).import_id, '交易金额', signal);
 }
 
 /** ``settled``: the direction shown comes from the whole column or from a rule, so that there is no answer of the row to
@@ -78,7 +84,28 @@ export function RowStatusSelect({ choice, place, disabled, onChange }: { choice:
   </select>{choice.against && <small>{choice.against}</small>}</>;
 }
 
-/** Every row of the case whose direction its original leaves open, or whether it counts, the answered ones included. */
+const AMOUNT = /^(?:0|[1-9]\d{0,14})(?:\.\d{1,2})?$/;
+
+/** The amount of a row whose original writes none: what the balances prove stands ready to be taken, anything else is written. */
+export function RowAmountEntry({ choice, place, disabled, onChange }: { choice: RowAmountChoice; place: string; disabled: boolean; onChange: (value: string | null) => void }) {
+  const standing = choice.value ?? choice.proved ?? '', split = standing.includes(':') ? standing.split(':') : ['', standing];
+  const ways = choice.ways.filter(way => way !== 'stated');
+  const [way, setWay] = useState(split[0]), [figure, setFigure] = useState(split[1]), hint = useId();
+  const plain = figure.trim().replace(/[,，]/g, ''), fits = AMOUNT.test(plain) && Number(plain) > 0 && (!ways.length || !!way);
+  const value = `${ways.length ? `${way}:` : ''}${plain}`;
+  return <form className="ft-row-amount" aria-label={`${place}交易金额`} onSubmit={event => { event.preventDefault(); if (fits && value !== choice.value) onChange(value); }}>
+    {!!ways.length && <select className="ft-row-direction" aria-label={`${place}收付方向`} value={way} disabled={disabled} onChange={event => setWay(event.target.value)}>
+      <option value="" disabled>方向</option><option value="in">收入</option><option value="out">支出</option>
+    </select>}
+    <input className="mono" inputMode="decimal" autoComplete="off" aria-label={`${place}金额`} aria-invalid={!!plain && !AMOUNT.test(plain) || undefined} aria-describedby={choice.note ? hint : undefined}
+      value={figure} disabled={disabled} onChange={event => setFigure(event.target.value)} />
+    <button type="submit" className="ft-text-button" disabled={disabled || !fits || value === choice.value}>计入</button>
+    {choice.value && <button type="button" className="ft-text-button" disabled={disabled} onClick={() => onChange(null)}>撤回</button>}
+    {choice.note && <small id={hint}>{choice.note}</small>}
+  </form>;
+}
+
+/** Every row of the case whose direction its original leaves open, whether it counts, or its amount, the answered ones included. */
 export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }: {
   client: FundsCaseClientV1; scopeSignal: AbortSignal; onSettled: () => void; onClose: () => void;
 }) {
@@ -98,16 +125,16 @@ export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }:
   // Answered rows move behind those that wait: what follows them is then this same page, read again.
   const answered = useRef(false);
   const next = () => { if (answered.current) setReload(value => value + 1); else setPage(page + 1); answered.current = false; };
-  async function choose(row: RowDirectionPage['items'][number], direction: RowWay, status: RowStatus = null) {
+  async function choose(row: RowDirectionPage['items'][number], direction: RowWay, status: RowStatus = null, amount: string | null = null) {
     const controller = writing.current = new AbortController(), unlink = linkAbortSignal(scopeSignal, controller);
     setBusy(`${row.source_id}:${row.record_no}`); setError('');
     try {
-      const job = row.row_status ? await settleRowStatus(client, row.source_id, row, status, controller.signal)
+      const job = row.row_amount ? await settleRowAmount(client, row.source_id, row, amount, controller.signal) : row.row_status ? await settleRowStatus(client, row.source_id, row, status, controller.signal)
         : await settleRowDirection(client, row.source_id, row, direction, controller.signal);
       // The other rows of that file now belong to the import that replaced it; every row keeps its place in the list.
       setData(current => current && { ...current, items: current.items.map(item => item.source_id !== row.source_id ? item
-        : { ...item, source_id: job.import_id, ...(item.record_no !== row.record_no ? {} : row.row_status ? { row_status: { ...row.row_status, value: status } } : { direction }) }) });
-      if (row.row_status ? row.row_status.value === null : row.direction === null) answered.current = true;
+        : { ...item, source_id: job.import_id, ...(item.record_no !== row.record_no ? {} : row.row_amount ? { row_amount: { ...row.row_amount, value: amount } } : row.row_status ? { row_status: { ...row.row_status, value: status } } : { direction }) }) });
+      if (row.row_amount ? row.row_amount.value === null : row.row_status ? row.row_status.value === null : row.direction === null) answered.current = true;
       onSettled();
     } catch (reason) {
       if (!controller.signal.aborted) { setError((reason as Error).message); setReload(value => value + 1); }
@@ -128,7 +155,10 @@ export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }:
           <td className="row-direction-cells">{row.cells.length ? row.cells.map((cell, index) => <span key={index}>{cell.heading}「{cell.raw}」</span>) : row.summary || '—'}</td>
           <td className="row-direction-note">{row.note}{!!row.covers && <small>同表另有 {row.covers} 行{row.currency ? ` ${row.currency} 记录` : ''}随本行认定</small>}</td>
           <td className="align-right money-cell mono"><span className="ledger-amount">{row.amount == null ? '金额待定' : formatMoney(row.amount)}</span><small>{row.currency || '未标注币种'}</small></td>
-          <td>{row.row_status
+          <td>{row.row_amount
+            ? <RowAmountEntry key={row.row_amount.value ?? ''} choice={row.row_amount} place={`${row.filename}原始第 ${row.source_row} 行`} disabled={!!busy || !client.answerImport}
+              onChange={amount => void choose(row, null, null, amount)} />
+            : row.row_status
             ? <RowStatusSelect choice={{ ...row.row_status, reason: null }} place={`${row.filename}原始第 ${row.source_row} 行`} disabled={!!busy || !client.answerImport}
               onChange={status => void choose(row, null, status)} />
             : <RowDirectionSelect value={row.direction} place={`${row.filename}原始第 ${row.source_row} 行`} disabled={!!busy || !client.answerRowDirections}

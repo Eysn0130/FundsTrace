@@ -6,7 +6,8 @@ One kind of thing with several fields: ``{member_path, source_row, field, value}
 ("statement") or another party's ("dealings"), whose rows then wait for want of an own account. And so is ``status``: whether
 one row counts ("counted", "not_counted"). And ``unit``: what the amounts of a table count in, where a sheet beside it, a
 line above it or its own total names a larger unit (``table_question_scope.UNITS``). And ``orientation``: whether the rows
-with a minus under named payers and payees moved as listed or the other way. Every other field is a ``Field`` that its own module registers: its answer changes
+with a minus under named payers and payees moved as listed or the other way. And ``amount``: what a row moved whose
+original writes none (``row_amounts``). Every other field is a ``Field`` that its own module registers: its answer changes
 nothing in the import, is kept and is read by ``told``. All stand in one list of the import's request
 (``import_column_decision.ROWS``), which every new reading of the original carries over; an answer also stands in the
 details of the row it was given at (``FIELD``), so that a case package holds it.
@@ -17,7 +18,7 @@ import importlib
 import json
 from typing import Callable, NamedTuple
 
-from app import db, table_question_scope, table_status
+from app import db, row_amounts, table_question_scope, table_status
 from app.table_amount_sign import ANSWER, ANSWER_AGAINST, DIRECTION_ASKED_BY, QUESTION, TOLD_ORDERS, USER_ANSWERS as FIELD, choice, valid_question
 
 from . import import_column_decision, import_row_direction_answer, imports
@@ -28,6 +29,7 @@ ACCOUNT = import_column_decision.ACCOUNT
 STATUS = import_column_decision.STATUS
 UNIT = import_column_decision.UNIT
 ORIENTATION = import_column_decision.ORIENTATION
+AMOUNT = import_column_decision.AMOUNT
 READ_AGAIN = {DIRECTION: ("in", "out"), ACCOUNT: ("statement", "dealings"), STATUS: ("counted", "not_counted"),
               UNIT: tuple(table_question_scope.UNITS), ORIENTATION: ("as_listed", "reversed")}
 TABLES = (UNIT, ORIENTATION)   # asked of a whole table, answered once for it (``table_questions``)
@@ -74,8 +76,9 @@ def answer(case_id, source_id, items, accounts=None):
     if len(fields) != 1 or len({(item["member_path"], item["source_row"]) for item in items}) != len(items):
         raise ServiceError(422, "answer_invalid", "一次只能回答同一类问题，同一原行只能回答一次")
     [field] = fields
-    if field not in READ_AGAIN and field not in FIELDS or any(item["value"] is not None and not (
-            item["value"] in READ_AGAIN[field] if field in READ_AGAIN else FIELDS[field].valid(item["value"])) for item in items):
+    if field not in READ_AGAIN and field not in FIELDS and field != AMOUNT or any(item["value"] is not None and not (
+            row_amounts.read(item["value"]) if field == AMOUNT else item["value"] in READ_AGAIN[field] if field in READ_AGAIN
+            else FIELDS[field].valid(item["value"])) for item in items):
         raise ServiceError(422, "answer_invalid", "所选内容不是这一问题的答案")
     if accounts is not None and (field != DIRECTION or len(items) != 1):
         raise ServiceError(422, "answer_invalid", "只有一行的收付方向可以同时回答本表其他账号")
@@ -86,6 +89,8 @@ def answer(case_id, source_id, items, accounts=None):
         return _answer_account(case_id, source_id, {(item["member_path"], item["source_row"]): item["value"] for item in items})
     if field == STATUS:
         return _answer_status(case_id, source_id, {(item["member_path"], item["source_row"]): item["value"] for item in items})
+    if field == AMOUNT:
+        return _answer_amount(case_id, source_id, {(item["member_path"], item["source_row"]): item["value"] for item in items})
     if field in TABLES:
         return _answer_table(case_id, source_id, field, {(item["member_path"], item["source_row"]): item["value"] for item in items})
     with _write_of(case_id, FIELDS[field]):
@@ -332,6 +337,8 @@ def _asks(disposition, details):
         return {"field": DIRECTION, "value": way["direction"], "candidates": list(READ_AGAIN[DIRECTION])}
     if (counted := status_choice(details, disposition)) is not None:
         return {"field": STATUS, "value": counted["value"], "candidates": counted["candidates"]}
+    if (figure := row_amounts.choice(details)) is not None:
+        return {"field": AMOUNT, "value": figure["value"], "candidates": [figure["value"]] if figure["value"] else []}
     return None
 
 
@@ -341,6 +348,32 @@ def _status_rows(case_id, source_id, places):
         """select member_path,source_row,disposition,details_json from import_records where case_id=? and source_id=?
            and source_row in (select unnest(?::bigint[]))""", [case_id, source_id, sorted({row for _, row in places})])
         if (place := (row["member_path"], int(row["source_row"]))) in places}
+
+
+def _answer_amount(case_id, source_id, given):
+    """Say what rows moved whose original writes no amount, or take it back."""
+    with db.transaction():
+        old, _ = import_row_direction_answer.original(case_id, source_id)
+    with imports.original_again(old) as new_id, db.transaction():
+        old, request = import_row_direction_answer.original(case_id, source_id)
+        rows = list(request.get(import_column_decision.ROWS, ()))
+        kept = {(item["member_path"], item["source_row"]): item for item in rows if item.get("field") == AMOUNT}
+        found, now = _status_rows(case_id, source_id, set(given)), import_row_direction_answer.now()
+        for place, value in given.items():
+            before = kept.pop(place, None)
+            asks = row_amounts.choice(found[place][1]) if place in found else None
+            if before is None and (asks is None or asks["value"] is not None):
+                raise ServiceError(409, "answer_settled", "所选原行没有这一问题，或已由原件认定，请刷新后核对")
+            if value == (before or {}).get("value"):
+                raise ServiceError(409, "answer_unchanged", "所选内容与现有记录相同")
+            if value is None:
+                continue
+            if (said := row_amounts.written(before["asked"] if before else row_amounts.asked(found[place][1]), value)) is None:
+                raise ServiceError(422, "answer_invalid", "所选内容不是这一问题的答案")
+            kept[place] = {"member_path": place[0], "source_row": place[1], "field": AMOUNT, "value": value, "at": now, **said}
+        import_row_direction_answer.replace(old, new_id, request, [item for _, item in sorted(kept.items())] + [
+            item for item in rows if item.get("field") != AMOUNT], [(path, row, "") for path, row in sorted(given)])
+    return import_row_direction_answer.started(case_id, new_id)
 
 
 def _answer_status(case_id, source_id, given):
@@ -422,16 +455,17 @@ def said_to_count(case_id, source_id, request):
 
 def _just_said(request):
     given = {(path, row) for path, row, way in request.get(import_column_decision.ANSWERING, ()) if way == ""}
-    return {place: item["value"] for item in request.get(import_column_decision.ROWS, ()) if item.get("field") == STATUS
-            and (place := (item["member_path"], item["source_row"])) in given}
+    return {place: "counted" if item["field"] == AMOUNT else item["value"] for item in request.get(import_column_decision.ROWS, ())
+            if item.get("field") in (STATUS, AMOUNT) and (place := (item["member_path"], item["source_row"])) in given}
 
 
 def require_status(case_id, source_id, request):
-    """Inside the write: a row just said to count does, or asks what else it lacks; one said not to is out."""
+    """Inside the write: a row just said to count, or given its amount, does or asks what else it lacks; one said not to is out."""
     said = _just_said(request)
     for place, (disposition, details) in _status_rows(case_id, source_id, said.keys()).items() if said else ():
         if said[place] == "counted":
-            code = None if disposition in ("imported", "duplicate") or disposition == "unresolved" and QUESTION in details else "answer_unread"
+            code = None if disposition in ("imported", "duplicate") or (
+                disposition == "unresolved" and json.loads(details.get(QUESTION) or "{}").get("field", AMOUNT) != AMOUNT) else "answer_unread"
         else:
             code = "answer_still_counted" if disposition in ("imported", "duplicate", "unresolved") else None
         if code:

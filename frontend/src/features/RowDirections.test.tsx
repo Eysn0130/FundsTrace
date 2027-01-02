@@ -1,4 +1,4 @@
-import {fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {expect,it,vi} from 'vitest';
 import type {ImportJob,ImportReviewPage,ImportReviewRecord,RowDirectionPage} from '../../../contracts/api-v1';
 import type {FundsCaseClientV1} from '../panel/host';
@@ -168,4 +168,28 @@ it('asks of a listed row whether it counts, and says how a counted one stands, w
   expect(answerImport).toHaveBeenCalledWith('a'.repeat(32),{answers:[{member_path:'table.csv',source_row:3,field:'status',value:'not_counted'}]},expect.anything());
   await waitFor(()=>expect(counts.value).toBe('not_counted'));
   expect(own.answerRowDirections).not.toHaveBeenCalled();
+});
+
+it('takes the amount the balances prove as it stands, or one the user writes, and gives it back',async()=>{
+  const page=listed(),[first,second]=page.items;
+  const items=[{...first,amount:null,row_amount:{value:null,ways:['stated' as const],proved:'25000.50'}},
+    {...second,amount:null,row_amount:{value:null,ways:['in' as const,'out' as const],proved:null}}];
+  const written:unknown[]=[],own=client({rowDirections:vi.fn(async()=>({...page,items})),job:vi.fn().mockResolvedValue(job('done')),
+    answerImport:vi.fn(async(_source,body)=>{written.push(body.answers[0].value);return {case_id:'1',import_id:NEXT,started:true};})});
+  render(<RowDirectionsDialog client={own} scopeSignal={signal()} onSettled={vi.fn()} onClose={vi.fn()}/>);
+  const proved=await screen.findByRole('form',{name:'合成.csv原始第 3 行交易金额'}),written2=screen.getByRole('form',{name:'合成.csv原始第 4 行交易金额'});
+  expect((within(proved).getByRole('textbox') as HTMLInputElement).value).toBe('25000.50');
+  expect(within(proved).queryByRole('combobox')).toBeNull();
+  // Nothing proves the other: neither an empty field nor a figure without its way is taken.
+  const take=()=>within(written2).getByRole('button',{name:'计入'}) as HTMLButtonElement;
+  expect(take().disabled).toBe(true);
+  fireEvent.change(within(written2).getByRole('textbox'),{target:{value:'1,300.5'}});
+  expect(take().disabled).toBe(true);
+  fireEvent.change(within(written2).getByRole('combobox'),{target:{value:'out'}});
+  fireEvent.click(take());
+  await waitFor(()=>expect(written).toEqual(['out:1300.5']));
+  fireEvent.click(await within(screen.getByRole('form',{name:'合成.csv原始第 3 行交易金额'})).findByRole('button',{name:'计入'}));
+  await waitFor(()=>expect(written).toEqual(['out:1300.5','25000.50']));
+  fireEvent.click(await within(screen.getByRole('form',{name:'合成.csv原始第 3 行交易金额'})).findByRole('button',{name:'撤回'}));
+  await waitFor(()=>expect(written).toEqual(['out:1300.5','25000.50',null]));
 });

@@ -1892,7 +1892,7 @@ def question(candidates, cells, reason, field="direction", table=None):
     (``table``: its header row); "party" which column's number is the other party's own;
     "unit" what the amounts of a sheet are counted in where another sheet of its workbook
     names a unit, or a line names one beside words nobody here can read;
-    "status" whether the row counts."""
+    "status" whether the row counts; "amount" what a row moved that writes none (row_amounts): the ways it may have moved."""
     return json.dumps({"policy": QUESTION_POLICY, **({"table": table} if table else {}), "field": field, "candidates": sorted(candidates),
                        "cells": cells, "reason": reason,
                        "rules": ["column", "flag_and_sign", "balance_chain"]},
@@ -1973,7 +1973,7 @@ def valid_question(value):
         return False
     choices = {"direction": {"in", "out"}, "orientation": {"as_listed", "reversed"},
                "status": {"counted", "not_counted"}, "currency": {"cny", "other"},
-               "account": {"above", "stated", "statement", "dealings"}}.get(
+               "account": {"above", "stated", "statement", "dealings"}, "amount": {"in", "out", "stated"}}.get(
         item.get("field") if isinstance(item, dict) else None)
     if (isinstance(item, dict) and item.get("field") == "party" and isinstance(item.get("cells"), list)
             and all(isinstance(cell, dict) for cell in item["cells"])):

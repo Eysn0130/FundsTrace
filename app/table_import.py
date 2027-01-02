@@ -45,7 +45,7 @@ from . import feedback_limits, long_number_reading, owed_tables, native as _stat
 from . import return_interval, statement_currency, statement_evidence, table_currency_context, unit_statement_reading
 from . import pdf_ledger, pdf_tables
 from . import identity_complement, table_unseen_headings
-from . import printed_figures
+from . import printed_figures, row_amounts
 from .account_keys import (
     CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, masked as _masked_number, spelling_key as _spelling_key,
 )
@@ -2573,7 +2573,7 @@ _AMOUNT_HEADING_TAIL = re.compile(r"(?:金额|额|amount|balance|汇率|rate)\S{
 _CURRENCY_SIGN_HEADING = re.compile(r"(?:原|交易|外|本|记账|结算)?币(?:符号?|名称|代码|简称)")
 _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
-DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "table_unit_told", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row",
+DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "table_unit_told", *row_amounts.DETAILS, "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row",
                             table_structure_reading.TOTAL_QUESTION_FIELD, table_structure_reading.TIME_QUESTION_FIELD,
                             table_structure_reading.TAIL_QUESTION_FIELD, unit_statement_reading.CURRENCY_QUESTION_FIELD,
                             identity_complement.COLUMNS_FIELD,
@@ -6085,6 +6085,19 @@ def _settle_steps(watch):
                                              reason=f"读到的金额为零，而本行余额与上一笔相差 {abs(change):,.2f}，本行不按零金额略过。")
                     record.update(disposition="unresolved", reason_code="missing_amount")
                     break
+
+
+def _watch_amounts(watch, record, result, row, candidates, region):
+    """Note a row for ``row_amounts``: its balance and how it moved it, as it was read."""
+    items, amounts = region.get("balance", ()), [item for item in region.get("amount", ()) if item.get("index") is not None]
+    balance = _money(_value(row, items[0]), items[0])[0] if len(items) == 1 else None
+    moved = _ledger_sign(result) * result["amount"] or None if result is not None else None
+    figure = _money(_value(row, amounts[0]), amounts[0])[0] if len(amounts) == 1 and not region.get("direction") else None
+    watch.row(_own_ledger(row, region), record, balance, moved, row, candidates, negative=figure and figure < 0)
+
+
+def _stored_json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def _figures_making(moved, figures):
@@ -17571,8 +17584,11 @@ class _RegionReadings:
     """The frozen readings of one parse besides its column uses, and which of them met their region."""
 
     def __init__(self, units, day_orders, header_rows, flag_values, row_directions, party_uses=None, table_accounts=None, row_counts=None,
-                 table_units=None, table_orders=None):
+                 table_units=None, table_orders=None, row_figures=None):
         self.row_counts = dict(row_counts or {})
+        self.row_figures = defaultdict(dict)
+        for (path, row), item in (row_figures or {}).items():
+            self.row_figures[path][row] = item
         self.table_units = dict(table_units or {})
         self.table_orders = dict(table_orders or {})
         self.table_accounts = dict(table_accounts or {})
@@ -17706,11 +17722,12 @@ def _noted_factor(text):
 
 
 _REGION_READINGS = contextvars.ContextVar("region_readings", default=None)
+_NO_READINGS = _RegionReadings({}, {}, {}, {}, {})
 
 
 @contextlib.contextmanager
 def region_readings(units=None, day_orders=None, header_rows=None, flag_values=None, row_directions=None, party_uses=None,
-                    table_accounts=None, row_counts=None, table_units=None, table_orders=None):
+                    table_accounts=None, row_counts=None, table_units=None, table_orders=None, row_figures=None):
     """Read with frozen answers to what the source leaves open in one region; rows and columns from 1.
 
     ``units``: {(member_path, header_row): {column: a word of _UNIT}}, for a money column whose heading
@@ -17726,6 +17743,7 @@ def region_readings(units=None, day_orders=None, header_rows=None, flag_values=N
     printed above a table is the holder's own (OTHER_ACCOUNT_REASON); under "dealings" its rows have no own account.
     ``row_counts``: {(member_path, source row): "counted" or "not_counted"}, the
     user's word on whether a row counts, whatever a later reading makes of it; no other row is read otherwise for it.
+    ``row_figures``: the same key, ``row_amounts.written``: the amount the user gives a row that writes none, read in its cell.
     ``table_units``: {(member_path, header_row): (a word of table_question_scope.UNITS, [[own account, currency written]])}, the
     user's word on the unit of a table that asks for it (table_question_scope.unit_question); where a total raised the
     question, of the accounts and currencies it adds up only.
@@ -17735,8 +17753,8 @@ def region_readings(units=None, day_orders=None, header_rows=None, flag_values=N
     prove the other order, or an answer whose region the source does not have raise ModelColumnError; a
     row under a note on units stays held unless the note writes exactly the units answered.
     """
-    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses, table_accounts, row_counts, table_units, table_orders)
-    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses or readings.table_accounts or readings.row_counts or readings.table_units or readings.table_orders else None)
+    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses, table_accounts, row_counts, table_units, table_orders, row_figures)
+    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses or readings.table_accounts or readings.row_counts or readings.table_units or readings.table_orders or readings.row_figures else None)
     try:
         yield
     finally:
@@ -21242,6 +21260,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
              and sum(any(_cell_present(cell) for row in sheet["rows"] for cell in row or ()) for sheet in sheets) == 1)
     for sheet in sheets:
         raw_rows = sheet["rows"]
+        given = (_REGION_READINGS.get() or _NO_READINGS).row_figures.get(_member_path(sheet["path"]))
+        raw_rows, figures_told = row_amounts.stated(raw_rows, given) if given else (raw_rows, {})
+        open_amounts = row_amounts.Watch()
         sign_off = sign_receipt = False
         if sign_reading:
             spoken = _payment_words(raw_rows, profile)
@@ -23424,6 +23445,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if (scoped_ends and disposition == "accepted" and two_ended
                     and (two_ended[-1].path, two_ended[-1].row) == (sheet["path"], index)):
                 two_ended_reversals.book(result, details, header_names, row, row_candidates, two_ended[-1], region[1])
+            if index in figures_told:
+                details.update(figures_told[index])
             record = {"record_no": number, "member_path": sheet["path"], "source_row": index, "record_key": key, "disposition": disposition, "reason_code": reason,
                       "details": details_pool.pack(details) if details_pool is not None else details}
             section, stated, line = document["header_rows"][-1] if document["header_rows"] else None, row or (), None
@@ -23519,6 +23542,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         last_entry.setdefault("book_rows", {})[_book_key(own_account, region_header, row, candidates)] = previous_entry
                 if table_structure_reading.both_sides() and stood_as in ("accepted", "unresolved", "non_monetary"):
                     _watch_moves(last_entry.setdefault("moves", {}), record, row, candidates, headers)
+                    _watch_amounts(open_amounts, record, result, row, row_candidates if interpreted else candidates, candidates)
                 if table_structure_reading.party_accounts() and stood_as in ("accepted", "unresolved", "non_monetary"):
                     _settle_zero(last_entry.setdefault("zero", {}), record, _balance_entry(row, candidates, headers))
                 # Rows are summed once their disposition is final: a row
@@ -23649,6 +23673,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             _settle_balance_questions(raw_rows, document["header_rows"], balance_checks,
                                       plan["records"], record_start, details_pool)
         _settle_steps(last_entry.get("moves", {}))
+        open_amounts.finish(headers)
         if len(document["header_rows"]) > 1:
             for pending in document.get(table_structure_reading.PENDING_FIELD, ()):
                 if pending.get("reason_code") == "query_name_unverified":

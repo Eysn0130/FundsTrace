@@ -171,12 +171,12 @@ def _asked_fields():
 
 def test_every_kind_of_question_has_a_name_and_an_answer_the_pages_offer():
     asked = _asked_fields()
-    assert {"direction", "status", "currency", "account", "date"} <= asked
+    assert {"direction", "status", "currency", "account", "date", "amount"} <= asked
     assert asked <= source_ledger._QUESTION_SUBJECTS.keys(), "name it, or the exports call it 原行内容"
-    answered = {*import_answers.READ_AGAIN, *import_answers.FIELDS}
+    answered = {*import_answers.READ_AGAIN, *import_answers.FIELDS, import_answers.AMOUNT}
     assert asked - answered == WITHOUT_AN_ANSWER, "a question nobody can answer keeps its dot for ever"
     offered = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "frontend/src/features").glob("*.tsx") if ".test." not in path.name)
     of_tables = set(re.findall(r"(\w+): '", re.search(r"const SUBJECTS: .*? = \{(.*?)\};", offered).group(1)))   # TableQuestions.tsx
     assert {field for field in answered - of_tables if f"field: '{field}'" not in offered} == set()
     card = re.search(r"const ROW_ANSWERS = \{(.*?)\n?\};\n", (ROOT / "static/app.js").read_text(encoding="utf-8"), re.S).group(1)
-    assert set(re.findall(r"(\w+): \{ title:", card)) == {"direction", "status", "date", "unit", "orientation"}   # What the dot of one record opens.
+    assert set(re.findall(r"(\w+): \{ title:", card)) == {"direction", "status", "date", "unit", "orientation", "amount"}   # What the dot of one record opens.

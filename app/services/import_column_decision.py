@@ -52,6 +52,7 @@ ROWS = "_row_directions_v1"
 # In an import that only gives rows a direction, or takes it back: [[member_path, source_row, direction or None]].
 ORIENTATION = "orientation"   # the field of an answer in ROWS that says which way the rows with a minus under named payers and payees moved
 UNIT = "unit"        # the field of an answer in ROWS that says what the amounts of a table count in
+AMOUNT = "amount"    # the field of one that says what a row moved whose original writes no amount
 STATUS = "status"    # the field of an answer in ROWS that says whether a row counts
 ACCOUNT = "account"  # the field of an answer in ROWS that says whose account stands above a table
 ANSWERING = "_row_directions_given_v1"
@@ -103,6 +104,7 @@ def region_readings(request):
             for item in answers if item.get("field") == ACCOUNT}
         found["table_orders"] = {(item["member_path"], item["table"]): item["value"] for item in answers if item.get("field") == ORIENTATION}
         found["table_units"] = {(item["member_path"], item["table"]): (item["value"], item["about"]) for item in answers if item.get("field") == UNIT}
+        found["row_figures"] = {(item["member_path"], item["source_row"]): item for item in answers if item.get("field") == AMOUNT}
         found["row_counts"] = {(item["member_path"], item["source_row"]): item["value"] for item in answers if item.get("field") == STATUS}
     return found or None
 

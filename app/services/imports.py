@@ -32,7 +32,7 @@ import anyio
 
 from app import analysis_snapshot, db, originals, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import case_derivation, diagnostics, disk_space, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
-from app import owed_tables, table_amount_sign
+from app import owed_tables, row_amounts, table_amount_sign
 from app import table_question_scope, table_structure_reading
 from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
@@ -6083,6 +6083,8 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                     item['table_account'] = whose
                 if (counted := import_answers.status_choice(item['details'], item['disposition'])) is not None:
                     item['row_status'] = counted
+                if (figure := row_amounts.choice(item['details'])) is not None:
+                    item['row_amount'] = figure
         summary = receipt.get('table_summary') or {}
         documents = [document for document in summary.get('documents', []) if document['member_path'] == member_path]
         document = documents[0] if documents else {'header_row': 1} if source['parser_version'] in feedback_import.SUPPORTED_PROFILES else {}

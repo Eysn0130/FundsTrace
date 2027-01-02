@@ -573,4 +573,5 @@ def listed(case_id, page=1):
         "cells": [{"heading": cell["heading"], "raw": cell["raw"]} for cell in item.get("cells", ()) if cell["raw"]],
         **{key: item[key] for key in ("counted_as", "covers") if key in item},
         **({"row_status": {"value": item.get("value"), "candidates": ["counted", "not_counted"], "reason": item["note"]}}
-           if item.get("field") == "status" else {})} for item in items[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]]}
+           if item.get("field") == "status" else {}),
+        **({"row_amount": {key: item["asked"][key] for key in ("value", "ways", "proved")}} if item.get("field") == "amount" and item.get("asked") else {})} for item in items[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]]}
