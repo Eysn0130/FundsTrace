@@ -742,7 +742,8 @@ def import_party(client, app, question, folder, recorder, timeout):
     keeper = heading_meaning.HELD_OUT and verified is not None and any(
         row["position"] == f"c{verified}" and row["counts"].get("review_path_accepts") == 1 for row in attempts)
     taken = verified if keeper else rule
-    if heading_meaning.HELD_OUT and offers and not keeper:
+    # A yes that the path would only offer is an answer: the program gives no column.
+    if heading_meaning.HELD_OUT and not keeper and not all(evidence.offer_only(item, attempts) for item in offers):
         broken.append(("unverified_offer", False))
     asked = bool(recorder.first_requests or recorder.looks or recorder.reviews)
     looked = bool(recorder.looks or recorder.reviews)
