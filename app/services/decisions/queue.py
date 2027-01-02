@@ -122,12 +122,21 @@ def _measured(domain, runtime):
                for entry in calibration.unit_entries(domain, question, model))
 
 
+def held_back(case_id, domain):
+    """Why nothing of this domain is asked or written about the case now, else None: it waits to be derived, or its books
+    are not compared, and copies of one book stand there as payments of their own ("pending"), or that broke off
+    ("memory", "failed"). The end of either feeds the case again (`feed`). What a column of a new file means does not
+    depend on the books: such a question goes on, as the import that waits for it does."""
+    return case_derivation.reason(case_id) or (account_identity.unread(case_id) if domain != "import" else None)
+
+
 def _waits(case_id, domain):
-    """Whether nothing of this domain is asked or written about the case now: it waits to be derived, or its books are not
-    compared, and copies of one book stand there as payments of their own. The end of either feeds the case again
-    (`source_changed`); where it broke off nothing does, and `/api/graph/ledgers-unread` names the reason. What a
-    column of a new file means does not depend on the books: such a question goes on, as the import that waits for it does."""
-    return case_derivation.waits(case_id) or domain != "import" and account_identity.unread(case_id) is not None
+    return held_back(case_id, domain) is not None
+
+
+def _opened_card(item, front):
+    """Whether the user has this question's card open: it is asked once the books are compared (`_later`)."""
+    return front and item.review_owner is not None and item.domain != "import"
 
 
 def register_feed(domain, pending, ask, questions, shown=None):
@@ -406,6 +415,8 @@ class DecisionQueue:
         # What each case was last opened with (`opened`).
         self._opened: dict[int, tuple] = {}
         self._items: "OrderedDict[tuple, Pending]" = OrderedDict()
+        # Questions of cards opened while the books of their case are compared: asked once that has ended.
+        self._later: dict[tuple, Pending] = {}
         self._current: Pending | None = None
         # What a cut of the running item ends: the runtime while it readies the models, then the provider.
         self._leased = None
@@ -435,7 +446,7 @@ class DecisionQueue:
         # What a domain's own feed builds is never the user's, whichever way it submits it.
         feeding = self._asking_for if threading.current_thread() is self._thread else None
         front = front and feeding is None
-        if _waits(item.case_id, item.domain):
+        if (held := held_back(item.case_id, item.domain)) is not None and not (held == "pending" and _opened_card(item, front)):
             return False
         with self._cond:
             if self._closed or item is self._current:
@@ -567,6 +578,7 @@ class DecisionQueue:
         """Have this case's undecided positions asked in the background, before those of a case fed earlier.
         Listed anew each time, so a repeated call only refreshes the order. Never waits and reads nothing."""
         case_id = int(case_id)
+        self._release(case_id)
         if case_derivation.waits(case_id):
             return  # fed once it is derived
         if not any(map(_calibrated, tuple(_feeds))) or self._runtime() is _ABSENT:
@@ -579,6 +591,15 @@ class DecisionQueue:
             self._feeding.move_to_end(case_id, last=False)
             self._wake()
 
+    def _release(self, case_id):
+        """Ask the questions of open cards that waited for the case's books; `_run` puts back what still waits."""
+        with self._cond:
+            if not self._closed:
+                for key in [key for key in self._later if key[0] == case_id]:
+                    item = self._later.pop(key)
+                    if key not in self._items:
+                        self._enqueue(item, True)
+
     def drop_case(self, case_id):
         """Discard a case's queued items and refuse the result of its running one
         (case switched or deleted)."""
@@ -589,6 +610,8 @@ class DecisionQueue:
                 del self._items[key]
             for key in [key for key in self._follow if key[0] == case_id]:
                 del self._follow[key]
+            for key in [key for key in self._later if key[0] == case_id]:
+                del self._later[key]
             for key in [key for key in self._again if key[0] == case_id]:
                 del self._again[key]
             self._forget_ready(case_id)
@@ -631,6 +654,7 @@ class DecisionQueue:
             items = [item for item in self._items.values() if item.key[0] == case_id]
             if self._current is not None and self._current.key[0] == case_id:
                 items.insert(0, self._current)
+            items += [item for key, item in self._later.items() if key[0] == case_id]
             pending = [(item.domain, item.position) for item in [*items, *(one.item for one in self._ready.get(case_id, ()))]]
             fed = self._feeding.get(case_id)
             # Built for a list since put aside, it counts for nothing, and the new list has it again if it is still open.
@@ -666,6 +690,7 @@ class DecisionQueue:
             self._items.clear()
             self._ready.clear()
             self._follow.clear()
+            self._later.clear()
             self._again.clear()
             self._feeding.clear()
             self._held.clear()
@@ -1028,6 +1053,12 @@ class DecisionQueue:
         return self._ended_by(item, cut, revision)
 
     def _run(self, item):
+        if item.asked_by_user and _opened_card(item, True) and held_back(item.case_id, item.domain) == "pending":
+            with self._cond:
+                self._later[item.key] = item
+            if held_back(item.case_id, item.domain) != "pending":
+                self._release(item.case_id)  # It ended meanwhile, before this question stood there to be released.
+            return None
         if item.review_owner is not None:
             # The earlier card may have finished before revocation reached
             # the server. Its settled outcome also settles this same question.

@@ -2477,6 +2477,9 @@ def test_a_reread_and_its_revert_tell_the_2_plus_1_queue_after_they_committed(cl
         def source_changed(self, case_id):
             told.append((int(case_id), getattr(db._transaction_state, "depth", 0)))
 
+        def feed(self, case_id):
+            pass
+
     queue = Queue()
     decision_queue._queues.add(queue)
     upgrade(monkeypatch)

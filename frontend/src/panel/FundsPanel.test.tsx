@@ -241,6 +241,48 @@ describe('FundsPanel host isolation', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('starts a comparison that broke off again, once, and keeps the focus in its place', async () => {
+    const failed = { ...stats('1'), flows: 120, unjudged_files: 2, certainty: { state: 'failed', confirmed: null, open: null } } as CaseStats;
+    const waiting = { ...failed, ledgers_pending: true, certainty: { state: 'pending', confirmed: null, open: null } } as CaseStats;
+    let started!: () => void;
+    const compareLedgers = vi.fn(() => new Promise<void>(resolve => { started = resolve; }));
+    const read = vi.fn().mockResolvedValueOnce(failed).mockResolvedValue(waiting);
+    const view = render(<FundsPanel host={host(session('1', 'again', 0, { stats: read, compareLedgers }).value)} />);
+    const button = await screen.findByRole('button', { name: '重新核对' });
+    expect(button.title).toBe('大案可能需要较长时间');
+    button.focus(); fireEvent.click(button); fireEvent.click(button);
+    expect(compareLedgers).toHaveBeenCalledTimes(1);
+    await act(async () => { started(); });
+    await waitFor(() => expect(screen.queryByRole('button', { name: '重新核对' })).toBeNull());
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('2 份文件'));
+    view.unmount();
+    // A small case is compared before the summary is asked for: its row has gone.
+    const quick = render(<FundsPanel host={host(session('1', 'quick', 0, { stats: vi.fn().mockResolvedValueOnce(failed).mockResolvedValue(stats('1')), compareLedgers: async () => {} }).value)} />);
+    const press = await screen.findByRole('button', { name: '重新核对' });
+    press.focus(); fireEvent.click(press);
+    await waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('案件汇总'));
+    expect(screen.queryByText('待重新核对')).toBeNull();
+    quick.unmount();
+  });
+
+  it('offers no new comparison while one runs or where the host has none, and drops an answer that comes after a switch', async () => {
+    const failed = { ...stats('1'), certainty: { state: 'failed', confirmed: null, open: null } } as CaseStats;
+    const none = render(<FundsPanel host={host(session('1', 'none', 0, { stats: async () => failed }).value)} />);
+    await screen.findByText('未完成');
+    expect(screen.queryByRole('button', { name: '重新核对' })).toBeNull();
+    none.unmount();
+    let started!: () => void;
+    const first = session('1', 'first', 0, { stats: vi.fn(async () => failed), compareLedgers: () => new Promise<void>(resolve => { started = resolve; }) });
+    const view = render(<FundsPanel host={host(first.value)} />);
+    fireEvent.click(await screen.findByRole('button', { name: '重新核对' }));
+    const reads = vi.mocked(first.value.client.stats).mock.calls.length;
+    view.rerender(<FundsPanel host={host(session('2', 'second', 0, { stats: async () => stats('2') }).value)} />);
+    await act(async () => { started(); });
+    expect(vi.mocked(first.value.client.stats)).toHaveBeenCalledTimes(reads);
+    expect(screen.queryByText('未完成')).toBeNull();
+    view.unmount();
+  });
+
   it('settles by itself where the comparison finds nothing and no figure changes', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

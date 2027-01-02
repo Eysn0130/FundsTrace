@@ -3701,14 +3701,16 @@ const LEDGER_WATCH_MS=10000;
 let ledgerWatch=0;
 function watchLedgers(context) {
   clearTimeout(ledgerWatch);ledgerWatch=0;
-  if(state.lastGraph?.ledgers_unread!=='pending')return;
+  // Where the comparison broke off the user may start it again from the overview.
+  const unread=state.lastGraph?.ledgers_unread;
+  if(!unread)return;
   ledgerWatch=setTimeout(async()=>{
     ledgerWatch=0;
     let status;
     try { status=await api(`/api/graph/ledgers-unread?case_id=${encodeURIComponent(context.caseId)}`); } catch(_) { /* The next turn asks again. */ }
     if(!isCurrentCase(context))return;
     // Compared without a finding, no figure changes and none is waiting any more: read again all the same.
-    if(status&&(status.analysis_revision!==state.lastGraph?.analysis_revision||status.ledgers_unread!=='pending')) {
+    if(status&&(status.analysis_revision!==state.lastGraph?.analysis_revision||status.ledgers_unread!==unread)) {
       if(!graphInUse())try { await reloadGraphAfterAnswer(context); } catch(_) { /* The next turn asks again. */ }
     }
     // The graph just drawn has begun a watch of its own.
@@ -9460,7 +9462,8 @@ function confirmedContextPair(previous, card, position) {
 // whatever class its reason has: it must not read as if it were still to come.
 function contextCheckWhy(row) {
   return { review_abstained: '已核对完，原件写的内容不足以判定', pair_nothing_written: '两行都没写对方是谁，也没有流水号',
-    pair_reopened: '已撤回认定，由你判定' }[row?.reason]
+    pair_reopened: '已撤回认定，由你判定', ledgers_pending: '等待后台核对完本案流水',
+    ledgers_uncompared: '本案流水未能核对完成，可在案件概览点“重新核对”' }[row?.reason]
     || { improvable: '核对依据不足', undecidable: '原件无法确定', unfinished: '尚未查完' }[row?.reason_class];
 }
 
@@ -9474,7 +9477,7 @@ function watchContextCheck(selection, check, detail = null) {
   const subject = detail ? '原行对手账号或卡号列' : route ? '资金去向' : '同笔';
   const scope = detail ? '资金去向和本金归属需另行判断。' : '';
   const label = (subject, state, why, result) => {
-    return state === 'pending' ? subject + '核对中…'
+    return state === 'pending' ? subject + (result?.reason === 'ledgers_pending' ? '待核 · ' + contextCheckWhy(result) : '核对中…')
       : state === 'verified' && result?.domain === 'trace' && result.result === 'range' ? '已核算资金区间，去向仍待确认。'
       : state === 'verified' ? subject + '已通过原件核证。' + scope
       : state === 'unavailable' && result?.retryable
@@ -9498,7 +9501,7 @@ function watchContextCheck(selection, check, detail = null) {
         if (stopped !== 'unavailable') return name + '结果待回查。';
       }
       if (stopped === 'unavailable') return name + '结果暂时无法读取。';
-      return stopped ? name + '尚未查完。' : label(name, item.state);
+      return stopped ? name + '尚未查完。' : label(name, item.state, '', item);
     };
     output.dataset.state = stopped || ([pair, trace].some(item => item.state === 'pending') ? 'pending'
       : pair.state === 'verified' && trace.state === 'verified' ? 'verified' : 'unresolved');

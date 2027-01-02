@@ -50,6 +50,9 @@ def told():
                 flows = db.q_raw("select count(*) n from flows where case_id=?", [int(case_id)])[0]["n"]
             calls.append((int(case_id), open_now, flows))
 
+        def feed(self, case_id):
+            pass  # the books are compared
+
     queue = Queue()
     decision_queue._queues.add(queue)
     yield calls
@@ -59,14 +62,13 @@ def told():
 def test_an_import_and_its_withdrawal_tell_the_queue_after_they_committed(client, make_case, told):
     case = make_case()
     job = _import(client, case)
-    # The import is reported done a moment before the queues are told: of the write, and that its books are compared,
-    # for nothing was asked about them until then.
+    # The import is reported done a moment before the queues are told.
     deadline = time.monotonic() + 10
-    while len(told) < 2 and time.monotonic() < deadline:
+    while not told and time.monotonic() < deadline:
         time.sleep(.01)
-    assert account_identity.wait_idle(60) and told == [(case, 0, 1)] * 2
+    assert account_identity.wait_idle(60) and told == [(case, 0, 1)]
     assert client.delete(f"/api/batches/{job['result']['batch_id']}", params={"case_id": case}).status_code == 200
-    assert account_identity.wait_idle(60) and told == [(case, 0, 1)] * 2 + [(case, 0, 0)] * 2
+    assert account_identity.wait_idle(60) and told == [(case, 0, 1), (case, 0, 0)]
 
 
 def test_a_withdrawal_that_fails_tells_nothing(client, make_case, told):

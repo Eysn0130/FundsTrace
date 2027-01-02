@@ -246,8 +246,13 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
     so why the model was not asked never replaces why the rule could not decide. Without a registered
     pending code the reason is NO_MODEL_PATH itself."""
     case_id = scope["case_id"]
+    # While the books of the case are not compared nothing is asked: the card says what it waits for, or that it broke off.
+    held = queue.held_back(case_id, domain)
+    held = held and {"reason": "ledgers_pending" if held == "pending" else "ledgers_uncompared", "reason_class": "unfinished"}
     if not model_path:
         summary = {"domain": domain, "position": position}
+        if held:
+            return {**summary, "state": "unresolved", **held}
         if not check_only:
             reason = pending_reason if pending_reason in registry.reasons() else NO_MODEL_PATH
             binding = sha256(_json([NO_MODEL_PATH, domain, position, policy, source, revision, reason]).encode()).hexdigest()
@@ -355,7 +360,9 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
             check_only = True
     # A readback never schedules work, even after a failed or expired attempt.
     if (not check_only and service.submit(item, front=True)) or summary in service.state(case_id)["pending"]:
-        return {**summary, "state": "pending"}
+        return {**summary, "state": "pending", **(held or {})}
+    if held:
+        return {**summary, "state": "unresolved", **held}
     if status:
         if status["outcome"] == "failed":
             timeout = status["reason"] in {"model_timeout", "review_timeout", "investigation_timeout"}

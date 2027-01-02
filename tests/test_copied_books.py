@@ -18,8 +18,8 @@ from test_ledger_mirror_pairs import track_all
 
 OTHER = COUNTERS[0]
 STATES = {"pending": "后台正在核对流水，现在不能查账。请稍后再问一次。",
-          "memory": "内存不足，本案流水未能核对完成。请关闭占用内存的其他应用，重新打开 FundsTrace 后再试。",
-          "failed": "本案流水未能核对完成，请重新打开 FundsTrace 后再试。"}
+          "memory": "内存不足，本案流水未能核对完成。请关闭占用内存的其他应用，再在案件概览点“重新核对”。",
+          "failed": "部分流水未能核对完成，相关数字尚未确认。可在案件概览点“重新核对”。"}
 NOTE = "各份流水的比对没有完成，笔数和金额尚未确认"
 
 

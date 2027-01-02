@@ -183,7 +183,10 @@ def test_short_of_memory_the_case_stays_readable_and_the_next_start_tries_again(
         case_derivation.settle_all()
         assert case_derivation.reason(cid) == "memory" and not differing(before, stored(database, cid))
         assert client.get("/api/graph", params={"case_id": cid}).json()["ledgers_unread"] == "memory"
-        assert client.get(f"/api/v1/cases/{cid}/stats").json()["unjudged_files"] == 3
+        # The overview opens, and offers to try again there.
+        overview = client.get(f"/api/v1/cases/{cid}/stats").json()
+        assert overview["unjudged_files"] == 3 and overview["certainty"]["state"] == "failed"
+        assert client.get(f"/api/v1/cases/{cid}/flows").status_code == 200
         case_derivation.settle_all()  # not again in this run
         # At opening too: the program starts, whatever the case's size.
         small.setattr(case_derivation, "OPENING_ROWS", 10**6)

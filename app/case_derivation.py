@@ -33,8 +33,8 @@ _deriving = threading.local()  # .case: the case this thread derives
 _ended = threading.Event()  # the program closes
 _running = None  # the background thread that derives a case now
 
-_MESSAGES = {"memory": "内存不足，本案流水未能核对完成。请关闭占用内存的其他应用，重新打开 FundsTrace 后再试。",
-             "failed": "本案流水未能核对完成，请重新打开 FundsTrace 后再试。"}
+_MESSAGES = {"memory": "内存不足，本案流水未能核对完成。请关闭占用内存的其他应用，再在案件概览点“重新核对”。",
+             "failed": "部分流水未能核对完成，相关数字尚未确认。可在案件概览点“重新核对”。"}
 BUSY = "后台正在核对本案流水，请稍后再试。"
 
 
@@ -190,6 +190,7 @@ def settle(case_id):
                     if not unread:
                         _waiting[case_id] = why
                     _unread.discard(case_id)
+                decision_queue.feed(case_id)  # the question of an open card ends, rather than wait on
                 return False
             finally:
                 _running = None
@@ -202,6 +203,17 @@ def settle(case_id):
             tracing.refresh_later(case_id)
         decision_queue.source_changed(case_id)
         return True
+
+
+def derive_again(case_id):
+    """The user asks for a derivation that broke off: the case waits once more and is derived in the background. Whether
+    there was one; a case that waits or is being derived is left alone."""
+    with _guard:
+        if _waiting.get(int(case_id)) not in ("memory", "failed"):
+            return False
+        _waiting[int(case_id)] = "pending"
+    threading.Thread(target=settle, args=(int(case_id),), name="case-derivation", daemon=True).start()
+    return True
 
 
 def settle_all():

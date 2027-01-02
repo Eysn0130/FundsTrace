@@ -266,6 +266,23 @@ test('relationship projection cannot publish after A-B-A or source replacement',
   assert.equal(h.api.scopeGraph(subset,full).nodes[0].out_totals[0].amount, '222.22');
 });
 
+test('a projection read while the books are not compared is not served again, nor beside one of another state', async () => {
+  const h = fixture(), full = h.state.lastGraph, all = { nodes: full.nodes, edges: full.edges };
+  const one = { nodes: full.nodes.slice(0,1), edges: [] }, none = { nodes: [], edges: full.edges };
+  const answer = async (index, amount, unread) => { h.respond(index, { ...projection(amount), ledgers_unread: unread }); await flush(); };
+  h.api.scopeGraph(one,full); await answer(0,'111.11','pending');
+  assert.equal(h.api.scopeGraph(one,full).nodes[0].out_totals[0].amount, '111.11', 'it stays drawn');
+  assert.equal(h.calls.length, 1);
+  h.api.scopeGraph(none,full); await answer(1,'111.11','pending');
+  assert.equal(h.api.scopeGraph(one,full).nodes.length, 0); assert.equal(h.calls.length, 3, 'and is read again when it is come back to');
+  await answer(2,'222.22',null);
+  assert.equal(h.api.scopeGraph(one,full).nodes[0].out_totals[0].amount, '222.22');
+  h.api.scopeGraph(none,full); assert.equal(h.calls.length, 4, 'the other, read before, went with the change');
+  await answer(3,'222.22',null);
+  h.api.scopeGraph(one,full); h.api.scopeGraph(none,full); assert.equal(h.calls.length, 4, 'settled ones are kept');
+  assert.equal(h.api.scopeGraph(all,full), all);
+});
+
 for (const change of ['A-B-A', 'source-replacement']) test(`${change} discards a delayed projection without poisoning the new binding cache`, async () => {
   const h = fixture(); h.state.presentation.timeWindow = { start: '', end: time1, includeUndated: false };
   h.api.displayGraph(h.state.lastGraph); const first = h.calls[0];

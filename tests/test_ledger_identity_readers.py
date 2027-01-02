@@ -398,11 +398,11 @@ def test_a_failed_read_after_an_untouched_write_leaves_the_identities_standing(c
         assert account_identity.wait_idle(120)
         canvas = _canvas(client, cid)
         assert canvas["unread"] == "memory" and CARD not in canvas["nodes"]
-        # The next start tries it once more; short again, later starts leave it to the next write.
-        for _ in range(2):
-            account_identity.ensure_all()
-            assert account_identity.wait_idle(120) and account_identity.unread(cid) == "memory"
-        assert tried == [cid, cid]
+        # A start that can allow no more memory leaves it to the next write or the user (test_compare_again).
+        patch.setattr(db, "headroom_offer", lambda: 1)
+        account_identity.ensure_all()
+        assert account_identity.wait_idle(120) and account_identity.unread(cid) == "memory"
+        assert tried == [cid]
     with db.transaction():
         account_identity.read_later(cid)
     assert account_identity.wait_idle(120) and account_identity.unread(cid) is None

@@ -404,6 +404,11 @@ def headroom_bytes(current, *, used=0, growth=None):
     return max(current, min(share, HEADROOM_CAP, reachable))
 
 
+def headroom_offer():
+    """The budget a long write that has the local models make way would get now, without borrowing it."""
+    return headroom_bytes(_memory_limit or _engine_memory or 0, used=0, growth=_write_growth())
+
+
 def _limit_text(c):
     return c.execute("select current_setting('memory_limit')").fetchone()[0]
 
@@ -1327,7 +1332,8 @@ alter table ledger_leg_folds add column if not exists beside bigint;
 -- (standing_ledger_identities, standing_ledger_leg_folds), and print is the digest
 -- of those records that tells (account_identity._print). A write that touches
 -- none leaves them standing with recheck 'pending' until the read, or the
--- reason ('memory', 'failed') that read did not complete.
+-- reason ('memory', 'failed') that read did not complete ('memory@<bytes>': the
+-- budget it ran under).
 create table if not exists ledger_identity_state (
     case_id integer primary key, policy varchar not null
 );

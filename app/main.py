@@ -1544,6 +1544,19 @@ def graph_ledgers_unread(case_id: int) -> dict:
                 "analysis_revision": analysis_snapshot.revision(case_id)}
 
 
+class LedgersAgainIn(BaseModel):
+    case_id: int
+
+
+@app.post("/api/graph/ledgers-unread")
+def compare_ledgers_again(body: LedgersAgainIn) -> dict:
+    """Compare the case's books again after that broke off. Says how it stands then, as the read above does."""
+    from . import account_identity
+    require_case(body.case_id)
+    account_identity.compare_again(body.case_id)
+    return graph_ledgers_unread(body.case_id)
+
+
 class FocusIn(BaseModel):
     case_id: int = 1
     account: str
