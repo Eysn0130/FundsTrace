@@ -128,7 +128,7 @@ async def application_lifespan(application):
 
 
 app = FastAPI(title="FundsTrace", version="1.0.0", lifespan=application_lifespan)
-from .api.v1 import router as api_v1_router, install_error_handlers
+from .api.v1 import ROOM, router as api_v1_router, install_error_handlers
 from .pilot import mount_pilot
 
 app.include_router(api_v1_router)
@@ -480,7 +480,7 @@ def _legacy_preview_error(error):
     })
 
 
-@app.post("/api/import/directory/preview")
+@app.post("/api/import/directory/preview", dependencies=ROOM)
 async def import_directory_preview(files: List[UploadFile] = File(...), case_id: int = Query(...)):
     try:
         return await import_service.upload_directory(case_id, files, surface="legacy")
@@ -488,7 +488,7 @@ async def import_directory_preview(files: List[UploadFile] = File(...), case_id:
         raise _legacy_preview_error(error) from None
 
 
-@app.post("/api/import/preview")
+@app.post("/api/import/preview", dependencies=ROOM)
 async def import_preview(file: UploadFile = File(...), case_id: Optional[int] = None):
     try:
         return await import_service.legacy_upload(file, case_id)
@@ -496,12 +496,12 @@ async def import_preview(file: UploadFile = File(...), case_id: Optional[int] = 
         raise _legacy_preview_error(error) from None
 
 
-@app.post("/api/import/repreview")
+@app.post("/api/import/repreview", dependencies=ROOM)
 def repreview(body: RePreviewIn):
     return _legacy_import_result(import_service.legacy_repreview, body)
 
 
-@app.post("/api/import/commit")
+@app.post("/api/import/commit", dependencies=ROOM)
 def commit(body: RePreviewIn):
     return _legacy_import_result(import_service.legacy_commit, body)
 
@@ -3991,13 +3991,13 @@ def export_case(case_id: int):
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{fname}"})
 
 
-@app.post("/api/cases/import")
+@app.post("/api/cases/import", dependencies=ROOM)
 async def import_case(file: UploadFile = File(...)):
     """Validate a supported package, then atomically import new IDs and photos."""
     return await run_in_threadpool(import_package, file.file)
 
 
-@app.post("/api/cases/import-jobs", status_code=202)
+@app.post("/api/cases/import-jobs", status_code=202, dependencies=ROOM)
 async def start_case_import(file: UploadFile = File(...)):
     """Restore a package as /api/cases/import does, in the background (stage and elapsed time)."""
     from .services import case_package_jobs

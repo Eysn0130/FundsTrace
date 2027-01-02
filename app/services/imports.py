@@ -31,7 +31,7 @@ from urllib.parse import urlencode
 import anyio
 
 from app import analysis_snapshot, db, originals, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
-from app import case_derivation, diagnostics, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
+from app import case_derivation, diagnostics, disk_space, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import owed_tables, table_amount_sign
 from app import table_question_scope, table_structure_reading
 from app import pdf_glyphs, pdf_ledger, pdf_tables
@@ -171,6 +171,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "no_importable_rows": "没有可导入的数据行，请检查列映射",
            "import_integrity_failed": "入库一致性校验失败，本次写入已全部回滚；原有数据未改动，请重试或联系维护人员",
            "import_memory_limit": "导入时内存不足，本次写入已回滚。请关闭占用内存的其他应用后重试，或分批导入原件。",
+           "disk_full": "导入时磁盘空间不足，本次写入已回滚。请先腾出磁盘空间，再重试。",
            "import_failed": _messages["error"]}
 
 
@@ -749,6 +750,8 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
     except table_import.ModelColumnError as error:
         raise ServiceError(422, "column_decision_invalid", str(error)) from None
     except (feedback_import.FeedbackImportError, table_import.TableImportError) as error:
+        if explained := disk_space.explain(error):
+            raise ServiceError(*explained) from error  # A reader wrapped it. The original is not what failed.
         code = "invalid_feedback_archive" if isinstance(error, feedback_import.FeedbackImportError) else "invalid_table_file"
         failure = ServiceError(400, code, str(error))
         failure.failure_kind = "file" if _known_file_failure(error) else "unknown"
@@ -760,6 +763,8 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
     except ServiceError:
         raise
     except Exception as error:
+        if disk_space.explain(error):
+            raise  # The original is not what failed.
         # A reader defect surfaces as an unreadable file; keep its class and
         # location (never its message) so a report can be diagnosed.
         diagnostics.record("import_read_failed", error=error)
@@ -4667,6 +4672,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             raise
         code = ("import_memory_limit" if isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException)) else
                 "import_integrity_failed" if isinstance(error, import_validation.IntegrityError) else
+                "disk_full" if disk_space.explain(error) else
                 error.code if isinstance(error, ServiceError) and error.code in _errors else "import_failed")
         if request.get(_RESUMED_AFTER_RESTART) and isinstance(error, ServiceError):
             code = _replacement_read_error(request, error.code) or code

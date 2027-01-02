@@ -12,7 +12,7 @@ from contextlib import ExitStack, contextmanager, nullcontext, suppress
 
 import duckdb
 
-from . import duckdb_engine, foreground, write_resources
+from . import disk_space, duckdb_engine, foreground, write_resources
 from .paths import ROOT, BUNDLE_DIR, DATA_DIR
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -2230,6 +2230,7 @@ def insert_dataframe(table, df, columns):
 def _start_ckpt():
     """周期性 checkpoint：把 WAL 合并进主文件并清空 WAL。
     大批量导入期间（_busy）避让，导入完成后再尝试合并。
+    磁盘快满时也不合并：合并写到一半失败，DuckDB 会停用整个连接，须重新打开程序。日志留着，重开时照读。
     周期与重试不构成异常断电下的数据损失上限或损坏恢复保证。"""
     global _ckpt_started
     if _ckpt_started:
@@ -2241,13 +2242,13 @@ def _start_ckpt():
         while True:
             time.sleep(60)
             try:
-                if _busy:
+                if _busy or disk_space.low():
                     continue
                 with _lock:
                     if _con is not None and not getattr(_transaction_state, "depth", 0):
                         _con.execute("checkpoint")
             except Exception:
-                pass  # checkpoint 失败不影响服务，下个周期重试
+                pass  # 被打断等：下个周期重试。连接已停用的，由各请求说明（disk_space）
 
     threading.Thread(target=loop, daemon=True).start()
 
