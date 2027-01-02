@@ -15,6 +15,14 @@ it('lists each figure of the receipt as it stands, and leaves out the parts that
   expect(figures(container)).toEqual({ 原件行数: '12', 计入笔数: '7', 冲正: '2', 待判: '1', 非交易行: '2' });
 });
 
+it('counts a reversal found while reading as a reversal, not as a row that is no transaction', () => {
+  const summary = { ...base, record_total: 7, accepted: 4, cancelled: 0, unresolved: 0, non_transaction: 3,
+    reason_counts: { transaction_valid: 4, reversal_pair: 2, failed_transaction: 1 } };
+  const { container } = render(<div className="funds-trace"><TableSummary summary={summary} complete /></div>);
+  expect(figures(container)).toEqual({ 原件行数: '7', 计入笔数: '4', 冲正: '2', 非交易行: '1' });
+  expect(screen.getByText(/已配对记录保留来源和核验依据/)).toBeTruthy();
+});
+
 it('shows original and counted rows even at zero, and does not make the parts meet the total', () => {
   const { container } = render(<div className="funds-trace"><ReconcileFigures
     summary={{ ...base, record_total: 0, accepted: 0, cancelled: undefined, unresolved: 5, non_transaction: 0, auxiliary: 3 }} /></div>);

@@ -75,7 +75,7 @@ function automaticObservation() {
       saved: { trade_no, trade_time, payer_name, payer_account, payee_name, payee_account, amount, currency: 'CNY', summary,
         source_member: 'table.csv', source_row: i + 2, source_record_no: i + 1 } })),
     receipt: { mounted: true, complete: true, title: '自动处理完成', done: true,
-      summary: '已保存 3 条记录 · 新增流水记录 3 条 · 重复 0 条 · 未计入资金流水 0 条 · 已配对冲正/撤销 0 条（双方均不计有效资金） · 无资金变动 0 条 · 非交易记录 0 条 · 辅助资料 0 条' },
+      summary: '已保存 3 条记录 · 新增流水记录 3 条 · 重复 0 条 · 未计入资金流水 0 条 · 导入时已配对冲正/撤销 0 条（双方均不计有效资金） · 无资金变动 0 条 · 非交易记录 0 条 · 辅助资料 0 条' },
   };
 }
 
@@ -173,7 +173,7 @@ for (const [name, mutate] of [
 test('automatic completion requires every exact saved, added and disposition count', () => {
   for (const [from, to] of [['已保存 3 条记录', '已保存 2 条记录'], ['新增流水记录 3 条', '新增流水记录 2 条'],
     ['重复 0 条', '重复 1 条'], ['未计入资金流水 0 条', '未计入资金流水 1 条'],
-    ['已配对冲正/撤销 0 条', '已配对冲正/撤销 1 条'], ['无资金变动 0 条', '无资金变动 1 条'],
+    ['导入时已配对冲正/撤销 0 条', '导入时已配对冲正/撤销 1 条'], ['无资金变动 0 条', '无资金变动 1 条'],
     ['非交易记录 0 条', '非交易记录 1 条'], ['辅助资料 0 条', '辅助资料 1 条']]) {
     const receipt = automaticObservation().receipt; receipt.summary = receipt.summary.replace(from, to);
     assert.throws(() => assertAutomaticImportCompletion(receipt), from);

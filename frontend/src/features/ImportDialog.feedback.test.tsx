@@ -122,7 +122,7 @@ describe('bank feedback ZIP import dialog', () => {
     await screen.findByRole('status', { name: '导入完成' });
     const status = screen.getByRole('status');
     expect(status.textContent).toContain('已保存 2 条记录 · 新增流水记录 0 条 · 重复 0 条');
-    expect(status.textContent).toContain('已配对冲正/撤销 2 条（双方均不计有效资金）');
+    expect(status.textContent).toContain('导入时已配对冲正/撤销 2 条（双方均不计有效资金）');
     expect(status.textContent).toContain('无资金变动 0 条 · 未计入资金流水 0 条');
     expect(screen.queryByText(/留存来源流水未计入有效统计/)).toBeNull();
     expect(client.commit).toHaveBeenCalledOnce();
@@ -233,7 +233,7 @@ describe('bank feedback ZIP import dialog', () => {
     const client = clientFor(); client.imports = vi.fn(async () => ({ case_id: '1', items: [record] }));
     render(<ImportHistoryDialog target={{ caseId: '1', name: '合成案件' }} client={client} scopeSignal={new AbortController().signal} onClose={vi.fn()} onOpen={vi.fn()} />);
     const article = (await screen.findByText('synthetic.zip')).closest('article')!;
-    expect(within(article).getByText(/新增流水记录 0 条 · 重复 0 条 · 已配对冲正\/撤销 2 条（双方均不计有效资金）/)).toBeTruthy();
+    expect(within(article).getByText(/新增流水记录 0 条 · 重复 0 条 · 导入时已配对冲正\/撤销 2 条（双方均不计有效资金）/)).toBeTruthy();
     expect(within(article).getByText('本案有 1 条留存来源流水未计入有效统计。')).toBeTruthy();
     expect(within(article).queryByText(/跳过|待复核|需复核/)).toBeNull();
   });
