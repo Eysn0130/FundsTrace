@@ -1508,6 +1508,7 @@ def _name_currencies(books):
             # The two rows of a pair stand in one currency, whichever of them the other original prints.
             found = said[fact["record"]] | (said.get(fact["partner"], set()) if fact["kept"] else set())
             found = found.pop() if len(found) == 1 else currency
+            fact["borrowed"] = found != currency
             fact["currency"] = found  # In place: a 冲正 may hold the row among its rivals.
             books[own, found].append(fact)
 
@@ -2131,6 +2132,8 @@ def _prints_of_held(known, by_day, gone, separate=frozenset()):
                 if proved:
                     there = [fact for fact in there if _standing(fact) and _standing(posting)]
                 else:
+                    # A currency nobody can read is no sameness: without a balance the number has to say that the two are one.
+                    there = [fact for fact in there if not fact.get("borrowed") and not posting.get("borrowed") or fact["number"] and fact["number"] == posting["number"]]
                     # What the file of the pair prints that is no print of this other file yet.
                     here = [row for row, covered in rows[place] if covered & files and name not in covered and any(_fits(row, fact) for fact in there)]
                     here += [fact for fact in by_day.get(place, ()) if id(fact) not in gone and fact["sources"] & files and name not in fact["sources"]
@@ -2267,15 +2270,21 @@ def _undecided(case_id, flows, prints=None, retries=None, pairs=()):
         where case_id=? and judged is null and (left_id in (select unnest(?::bigint[])) or right_id in (select unnest(?::bigint[])))""",
         [case_id, ids, ids])] if ids else []
     if pairs and asked:
-        # The flows of one pair, its prints among them, leave together, and a payment taken back is not one with the return of another:
-        # what is asked of two such is answered.
+        # The flows of one pair, its prints among them, leave together, and no payment is one with a return that takes another back:
+        # what is asked of two such is answered. Not where the return writes more than the bank's word for it (冲正后重发, 冲销借款) or a 冲账:
+        # such words stand on a second payment too, and both count until the question is answered.
         together, roles = defaultdict(set), defaultdict(set)
         for number, (role, flow_id, pair) in enumerate(pairs):
             roles[flow_id].add(role)
             for member in pair:
                 together[member].add(number)
-        asked = [(left, right) for left, right in asked
-                 if not together[left] & together[right] and {*roles[left], *roles[right]} != {"reversal", "reversed"}]
+        across = [pair for pair in asked if ("reversal" in roles[pair[0]]) != ("reversal" in roles[pair[1]])]
+        backs = sorted({flow_id for pair in across for flow_id in pair if "reversal" in roles[flow_id]})
+        from .near_times import returns_alone
+        loose = {*backs} - returns_alone(case_id, {row["id"]: row["summary"] for row in db.q_raw(
+            "select id,summary from flows where case_id=? and id in (select unnest(?::bigint[]))", [case_id, backs])}) if backs else set()
+        answered = {pair for pair in across if loose.isdisjoint(pair)}
+        asked = [pair for pair in asked if pair not in answered and (pair in across or not together[pair[0]] & together[pair[1]])]
     if not asked:
         return set()
     sources = defaultdict(set)

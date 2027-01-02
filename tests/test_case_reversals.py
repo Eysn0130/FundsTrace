@@ -620,7 +620,8 @@ def test_a_payment_taken_back_in_a_file_whose_currency_nobody_can_read(client, m
 @pytest.mark.parametrize("currency", ["CNY", "SYN-UNREAD"])
 @pytest.mark.parametrize("case,counted,dots", [
     ("pair without a balance", 0, 0), ("payment without a balance", 0, 0), ("payment by the day", 0, 0),
-    # Nothing proves these one: asked about, never passed over.
+    # Alike as far as both print: a print where both name one currency (ruling of 2027-01-02, fault 34 b). Where nobody can read one of
+    # the two currencies, nothing proves these one: asked about, never passed over.
     ("pair without a balance or number", 1, 1), ("payment without a balance or number", 1, 1)])
 def test_an_unread_currency_hides_no_reversal_a_named_one_shows(client, make_case, order, currency, case, counted, dots):
     """2026-12-25: a pair whose currency nobody can read met the payment only where both wrote one clock and balance."""
@@ -635,6 +636,8 @@ def test_an_unread_currency_hides_no_reversal_a_named_one_shows(client, make_cas
         whole = [_changed(row, 币种=currency) for row in whole]
     cid, files = make_case(case), {"whole": whole, "part": part}
     _load(client, cid, **{name: files[name] for name in order})
+    if currency == "CNY":
+        counted = dots = 0
     assert [flow[2] for flow in _money_flows(client, cid)].count("300.00") == counted and _dots(client, cid) == dots
 
 
@@ -951,7 +954,7 @@ def test_an_offset_pairs_across_files_as_it_does_in_one(client, make_case, why, 
         assert source_ledger.reversal_counts(int(cid))["possible_reversal"] == dots, (why, *files)
         if dots and len(files) == 2:
             [row] = db.q_raw("select flow_id from case_reversals where case_id=?", [int(cid)])
-            assert ("不能确定是否冲回《a.csv》" if why == "neither" else "可能冲正《a.csv》") in case_reversals.note(int(cid), row["flow_id"])
+            assert "不能确定是否冲回《a.csv》" in case_reversals.note(int(cid), row["flow_id"])
 
 
 @pytest.mark.parametrize("why,number,left,counted", [
@@ -1054,7 +1057,7 @@ def test_only_a_row_that_says_the_reversal_alone_is_no_late_print(client, make_c
 
 
 @pytest.mark.parametrize("order", ["ab", "ba"])
-def test_an_all_zero_statement_cannot_identify_one_of_two_possible_originals(client, make_case, order):
+def test_of_two_originals_under_one_number_the_nearest_leaves(client, make_case, order):
     from app import account_identity
     cid, own, serial = make_case("Synthetic two originals"), "6200990900000000013", "310020260109900001234"
     files = {"a": [_row("01-08 10:00:08", "出", "100.00", "0.00", B, "", serial, own),
@@ -1063,6 +1066,7 @@ def test_an_all_zero_statement_cannot_identify_one_of_two_possible_originals(cli
     _load(client, cid, **{name: files[name] for name in order})
     account_identity.ensure_all()
     assert account_identity.wait_idle(120) and account_identity.unread(int(cid)) is None
-    assert not db.q_raw("select flow_id from case_reversals where case_id=? and paired", [cid])
-    assert db.q_raw("select count(*) n from same_side_group_pairs where case_id=? and judged is null", [cid]) == [{"n": 1}]
-    assert sum(flow[2] == "100.00" for flow in _money_flows(client, cid)) == 3
+    # Both bear the number the return repeats, and its balance says that the money came back: the nearest of them (ruling of
+    # 2027-01-02, F19). Before it, all three counted.
+    left = db.q_raw("select trade_time from effective_flows where case_id=? and amount=100", [cid])
+    assert [str(row["trade_time"])[:10] for row in left] == ["2026-01-08"]

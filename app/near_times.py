@@ -552,9 +552,17 @@ def _in_turn(left, right, told):
     return taken
 
 
-def _backs(case_id, rows):
+def returns_alone(case_id, texts):
+    """Of these flows ``{id: summary}``, those that the bank's word for a reversal alone describes, in the summary or in a cell of its own."""
+    return {flow_id for flow_id, said in _backs(case_id, {flow_id: {"summary": text or ""} for flow_id, text in texts.items()}, elsewhere=True).items() if said == "word"}
+
+
+def _backs(case_id, rows, elsewhere=False):
     """{flow: how a file writes that it takes a payment back}: "word" for 冲正 and nothing else of it, "minus" for 冲账 with
-    a minus, "" for any other wording of a reversal, no entry for a row that says none."""
+    a minus, "" for any other wording of a reversal, no entry for a row that says none. ``elsewhere``: a summary that
+    speaks of no reversal leaves the word to the cell that holds it."""
+    def alone(text):
+        return _plain(text) or elsewhere and not (sign.reversal(text) or sign.offset(text))
     found = {}
     for row in db.q_raw(f"""
             select fs.flow_id,json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}') as role,json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting
@@ -564,7 +572,7 @@ def _backs(case_id, rows):
             where r.disposition in ('imported','duplicate') and contains(r.details_json,'"{sign.POSTING_FIELD}"')""", [sorted(rows), case_id]):
         posting = sign.read_posting(row["posting"]) or {}
         if row["role"] == "reversal" and not posting.get("offset"):
-            found[row["flow_id"]] = "word" if _plain(rows[row["flow_id"]]["summary"]) else ""
+            found[row["flow_id"]] = "word" if alone(rows[row["flow_id"]]["summary"]) else ""
         elif posting.get("offset"):
             found[row["flow_id"]] = "minus" if posting["sign"] == "-" else ""
     return found

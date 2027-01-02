@@ -2840,11 +2840,12 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
 
     def pair(back, original):
         """Of a row printed again, the copy nearest the reversal is taken: each printing keeps its own pair."""
-        if back.get("reversal") and not _says(original) and _read_now(back) and not named(back) and not tied(original, back) and _came_back(original, back, ledgers):
+        if back.get("reversal") and not _says(original) and _read_now(back) and not named(back) and not tied(original, back) and (
+                ledgers.balance(back) is None or _came_back(original, back, ledgers)):
             # All that may be the one are held against its words first. The nearest stands where they name none.
             fitting = [fact for fact in books.get((_book(back), back["amount"]), ()) if (fact["path"], fact["row"]) not in taken and not _says(fact)
                        and ledgers.way(fact) == ledgers.way(original) and ledgers.moment(fact) <= ledgers.moment(back) and _days(fact, back) <= ADJACENT_DAYS
-                       and _party(fact) == _party(original) and not another(fact, back)]
+                       and (_party(fact) == _party(original) or not _party(back)) and not another(fact, back)]
             best = max((_names(back, fact) for fact in fitting), default=(False, 0))
             if any(best) and _names(back, original) != best:
                 original = max((fact for fact in fitting if _names(back, fact) == best), key=ledgers.order)

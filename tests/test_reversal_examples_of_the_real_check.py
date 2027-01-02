@@ -217,3 +217,25 @@ def test_a_name_cell_that_repeats_the_summary_names_nobody(client, make_case, na
     for lines in files[::-1] if split else files:
         _commit(client, case, preview(client, case, "\n".join([head, *lines, ""]).encode()))
     assert db.q_raw("select count(*) n from effective_flows where case_id=? and amount=500", [case])[0]["n"] == remain
+
+
+@pytest.mark.parametrize("files", ("one", "payments first", "returns first"))
+@pytest.mark.parametrize("named,balances,remain", (
+    ("", True, ["甲", "丙"]), ("", False, ["甲", "丙"]), ("6222000000000000003,丙地测试商行", True, ["甲", "乙"])))
+def test_of_equal_payments_to_different_people_the_one_whose_text_is_repeated_leaves(client, make_case, files, named, balances, remain):
+    """The return names nobody: its text chooses, before the nearest. Where it names a payee, that payee's payment leaves, whatever
+    its text repeats."""
+    head = CANCELLED_HEADINGS.replace("摘要说明,", "摘要说明,交易类型,")
+
+    def line(clock, amount, left, party, text, kind, number, way="出"):
+        return f",100000000022,2024-03-{clock},{amount},{left if balances else ''},{way},{party},{text},{kind},人民币,成功,{number}"
+    first = line("05 09:00:00", "1000.00", "1000.00", "6222000000000000789,李测试", "收款", "转账", "41120001", "进")
+    paid = [line(f"06 10:0{at}:07", "100.00", f"{900 - 100 * at}.00", f"622200000000000000{at + 1},{place}地测试商行", f"购货款{place}地{at + 1}号店", "转账", f"4123000{at}")
+            for at, place in enumerate("甲乙丙")]
+    back = [line("06 10:05:11", "100.00", "800.00", named or ",", "购货款乙地2号店", "冲正", "41670006"),
+            line("07 09:00:00", "50.00", "750.00", "6222000000000000789,李测试", "转账", "转账", "41780007")]
+    case = make_case()
+    for lines in {"one": [[first, *paid, *back]], "payments first": [[first, *paid], back], "returns first": [back, [first, *paid]]}[files]:
+        _commit(client, case, preview(client, case, "\n".join([head, *lines, ""]).encode()))
+    left = [row["summary"][3] for row in db.q_raw("select summary from effective_flows where case_id=? and amount=100 order by trade_time", [case])]
+    assert left == remain
