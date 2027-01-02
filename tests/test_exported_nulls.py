@@ -1,5 +1,7 @@
 """The literal \\N a database export writes for an empty field states nothing, in any column: the row reads and counts
 as with a blank cell, and no account, name, number or currency is called \\N. Every row is synthetic."""
+from decimal import Decimal
+
 import pytest
 
 from app import counterparty, db, duckdb_engine, event_resolution, table_structure_reading
@@ -61,6 +63,19 @@ def test_a_repeated_row_meets_an_exported_null_as_a_blank(client, make_case, fir
             _load(client, case, name, {**ROW, **dict.fromkeys(changes, cell), **{key: value for key, value in changes.items() if value != "?"}})
         seen.append(_seen(client, case))
     assert seen[0] == seen[1]
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["named first", "named later"])
+@pytest.mark.parametrize("cell", ["", counterparty.EXPORT_NULL, "NULL", "无", "-"], ids=["blank", "exported null", "NULL", "none", "dash"])
+def test_a_party_cell_that_stands_for_none_repeats_a_payment_without_a_balance(client, make_case, cell, later):
+    """One file names the other party, the second writes a sign for nobody: one payment, as beside a blank cell."""
+    case = make_case("SYN nobody")
+    bare = {**ROW, "交易流水号": "", "交易余额": ""}
+    files = [bare, {**bare, "对方账号": cell, "对方户名": cell}]
+    for name, row in zip(("one.csv", "two.csv"), files[::-1] if later else files):
+        _load(client, case, name, row)
+    stats = client.get(f"/api/v1/cases/{case}/stats").json()
+    assert (stats["flows"], stats["amount_totals"]) == (1, [{"currency": "CNY", "amount": f"{Decimal(ROW['交易金额']):.2f}"}])
 
 
 # The payment in the payer's book and in the payee's, with these cells in the payee's.

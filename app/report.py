@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sys
+from collections import Counter
 from datetime import datetime
 
 from .money import money_display, wire_money
@@ -120,6 +121,9 @@ def _time_source_note(source, label=""):
     return f"（{label}{_TIME_SOURCES[source]}）" if source in _TIME_SOURCES else ""
 
 
+PATH_TIMING = {True: "时序连续", False: "时序不连续", None: "时序未确定"}
+
+
 def _hop_checks(item):
     """The pair of times compared on each transit account, as the conclusion used them."""
     lines = []
@@ -211,7 +215,7 @@ def build_report(case_id, results, case_info):
         if unread := "、".join(f"{coverage[key]:,} 个{name}" for key, name in (("unread_files", "文件"), ("unread_sheets", "工作表")) if coverage.get(key)):
             add(f'<p class="note">{unread}未导入，内容未计入本报告。</p>')
         add(f"""<p class="note">已导入反馈来源中，资金效果未确定记录 {coverage['unresolved_records'] - coverage.get('unread_file_records', 0):,} 条，
-        未计入流水统计；已匹配冲正／撤销事件 {coverage.get('cancelled_records', 0):,} 条，
+        未计入流水统计；已匹配冲正／撤销记录 {coverage.get('cancelled_records', 0) + coverage.get('reversed_records', 0):,} 条，来源标记未成功 {coverage.get('failed_records', 0):,} 条，
         保留原始流水中退出分析 {coverage.get('excluded_flows', 0):,} 笔；非资金事件 {coverage['non_monetary_records']:,} 条单独保留，不计入金额与交易笔数。
         此完整性范围仅限已导入反馈来源的资金语义，不表示银行提供的数据齐全。</p>""")
     else:
@@ -235,11 +239,8 @@ def build_report(case_id, results, case_info):
             steps = "<br>".join(
                 f"{step['from_name'] or step.get('from_display_account', step['from'])} → {step['to_name'] or step.get('to_display_account', step['to'])}："
                 f"{_money(step['amount'], step.get('currency'))}（{step['time']}）" for step in item["path"])
-            timing = ""
-            if time_order:
-                span = f"{item.get('start_time') or '—'} → {item.get('end_time') or '—'}"
-                timing_label = "时序未确定" if item.get("continuous") is None else "时序连续" if item["continuous"] else "时序不连续"
-                timing = f"<td>{span}（{timing_label}）{_hop_checks(item)}</td>"
+            span = f"{item.get('start_time') or '—'} → {item.get('end_time') or '—'}"
+            timing = f"<td>{span}（{PATH_TIMING[item.get('continuous')]}）{_hop_checks(item)}</td>"
             rows += (f"<tr><td>{index + 1}</td><td>{steps}</td><td>{item['hops']} 跳</td>"
                      f"<td>{_money(item['total'], item.get('currency'))}{_waiting(item)}</td>{timing}</tr>")
 
@@ -255,8 +256,8 @@ def build_report(case_id, results, case_info):
         最多 {paths['max_hops']} 跳，本次返回 {paths['count']} 条同币种路径。{order_note}各边金额合计不等于守恒本金。
         {_search_note(paths)}</p>""")
         if rows:
-            timing_head = "<th>首跳 → 末跳；各中转账户比较的入账、出账时刻</th>" if time_order else ""
-            add(f"<table><tr><th>#</th><th>交易路径及金额</th><th>跳数</th><th>各边金额合计</th>{timing_head}</tr>{rows}</table>")
+            add("<table><tr><th>#</th><th>交易路径及金额</th><th>跳数</th><th>各边金额合计</th>"
+                f"<th>首跳 → 末跳；各中转账户比较的入账、出账时刻</th></tr>{rows}</table>")
         else:
             add("<p>当前搜索范围内未找到同币种可达路径。</p>")
 
@@ -336,7 +337,10 @@ def build_report(case_id, results, case_info):
     # ---------- 总结 ----------
     summary = []
     if "paths" in algorithms and paths and paths.get("count"):
-        summary.append(f"找到 {paths['count']} 条同币种资金路径")
+        # Money that left an account before it came in did not take that path, so those are told apart.
+        timings = Counter(item.get("continuous") for item in paths["paths"])
+        parts = "、".join(f"{label} {timings[key]} 条" for key, label in PATH_TIMING.items() if timings[key])
+        summary.append(f"找到 {paths['count']} 条同币种资金路径" + (f"（{parts}）" if timings.keys() - {True} else ""))
     if "cycles" in algorithms and cyc.get("count"):
         summary.append(f"发现 {cyc['count']} 个资金回流环路")
     if "cycles" in algorithms and possible:

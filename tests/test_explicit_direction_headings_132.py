@@ -230,7 +230,7 @@ def test_a_new_direction_mapping_waits_for_an_explicit_review(client, make_case,
     summary = status(client, cid)
     # The automatic path may not add a mapped direction to a past
     # confirmation. See P5 and test_upgrade_reread's changed-map rule.
-    assert (summary["state"], summary["generation"]) == ("none", 127)
+    assert (summary["state"], summary["generation"]) == ("none", 128)
     [request] = summary["needs_review"]
     assert (request["source_id"], request["reason"]) == (source, "reread_needs_review")
     assert _records(cid, source) == stored
@@ -286,7 +286,7 @@ def test_unmodified_card_mapping_can_be_reread_and_reverted(client, make_case, d
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     assert sum(Decimal(line[1]) for line in data[2:]) == Decimal("326.28")
     summary = status(client, cid)
-    assert (summary["state"], summary["generation"]) == ("current", 127), summary
+    assert (summary["state"], summary["generation"]) == ("current", 128), summary
     assert summary["summary"]["by_currency"] == [{"currency": "CNY", "added": 6, "removed": 0, "changed": 0,
                                                  "added_amount": "291.27", "removed_amount": "0.00"}]
     assert receipt(client, cid, source) == saved["result"]
@@ -298,8 +298,8 @@ def test_unmodified_card_mapping_can_be_reread_and_reverted(client, make_case, d
     latest = receipt(client, cid, current)
     assert current != source and latest["batch_id"] != saved["result"]["batch_id"]
     check_batch_switch(client, database, cid, latest, saved["result"], read=receipt)
-    assert latest["readings"]["amount_sign"] == "amount-sign-reading-v34"
-    assert latest["readings"]["table_structure"] == "table-structure-reading-v38"
+    assert latest["readings"]["amount_sign"] == "amount-sign-reading-v35"
+    assert latest["readings"]["table_structure"] == "table-structure-reading-v39"
     assert latest["table_summary"]["currency_direction_totals"] == {"CNY": {"in": "214.14", "out": "77.13"}}
     assert client.get(root + f"/sources/{current}/file").raise_for_status().content == content
     check_stored_card(database, cid, current)

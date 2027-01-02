@@ -63,7 +63,7 @@ def test_competitors_are_rechecked_across_files_without_reinterpreting_them(
             assert account_identity.wait_idle(60)
             sid = doc["source_id"]
             readings, _ = frozen[sid] = receipt(client, cid, sid)
-            assert readings["amount_sign"] == ("amount-sign-reading-v32" if name in old else "amount-sign-reading-v34")
+            assert readings["amount_sign"] == ("amount-sign-reading-v32" if name in old else "amount-sign-reading-v35")
             assert client.get(f"/api/v1/cases/{cid}/sources/{sid}/file").raise_for_status().content == files[name][0]
     observed(client, database, cid, files)
     for sid, original in frozen.items():
@@ -100,6 +100,6 @@ def test_opening_a_v93_case_restores_the_two_excluded_rows_once(client, database
     for _ in range(2):
         observed(client, database, cid, files)
         assert database.q_raw("select policy from mirror_state where case_id=?", [cid]) == [
-            {"policy": "ledger-mirror-pairs-v94"}]
+            {"policy": "ledger-mirror-pairs-v95"}]
         for sid, original in frozen.items():
             assert receipt(client, cid, sid) == original

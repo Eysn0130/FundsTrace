@@ -8,6 +8,7 @@ nothing in the import, is kept and is read by ``told``. All stand in one list of
 (``import_column_decision.ROWS``), which every new reading of the original carries over; an answer also stands in the
 details of the row it was given at (``FIELD``), so that a case package holds it.
 """
+from contextlib import contextmanager
 import json
 from typing import Callable, NamedTuple
 
@@ -25,9 +26,33 @@ READ_AGAIN = {DIRECTION: ("in", "out"), ACCOUNT: ("statement", "dealings")}
 class Field(NamedTuple):
     valid: Callable        # (value) -> bool, never asked about None
     may_answer: Callable   # (case_id, source_id, member_path, source_row) -> bool, asked before an answer is stored
+    derive: Callable = None  # (case_id), in the same write once an answer is stored or taken back: what follows from it
 
 
 FIELDS = {}   # {field: Field} beside those of READ_AGAIN
+
+
+def _currency(name):
+    """The field of ``assumed_currency``, which itself reads the answers of this module."""
+    def call(*args):
+        from app import assumed_currency
+        return getattr(assumed_currency, name)(*args)
+    return call
+
+
+FIELDS["currency"] = Field(_currency("valid_answer"), _currency("may_answer"), _currency("answered"))
+
+
+@contextmanager
+def _write_of(case_id, field):
+    """The transaction an answer is stored in; one that derives anew needs the room of an answer about a pair."""
+    if field.derive is None:
+        with db.transaction():
+            yield
+        return
+    from . import tracing
+    with db.case_headroom("pair_decision", case_id), tracing.following(case_id), db._lock, db.case_transaction(case_id):
+        yield
 
 
 def answer(case_id, source_id, items, accounts=None):
@@ -46,7 +71,7 @@ def answer(case_id, source_id, items, accounts=None):
             {"member_path": item["member_path"], "source_row": item["source_row"], "direction": item["value"]} for item in items], accounts)
     if field == ACCOUNT:
         return _answer_account(case_id, source_id, {(item["member_path"], item["source_row"]): item["value"] for item in items})
-    with db.transaction():
+    with _write_of(case_id, FIELDS[field]):
         _, request = import_row_direction_answer.original(case_id, source_id)
         given = {(item["member_path"], item["source_row"]): item["value"] for item in items}
         kept = [item for item in request.get(import_column_decision.ROWS, ())
@@ -61,6 +86,8 @@ def answer(case_id, source_id, items, accounts=None):
         db.x("update import_sessions set request_json=? where case_id=? and import_id=?",
              [json.dumps(request, ensure_ascii=False, separators=(",", ":")), case_id, source_id])
         write(case_id, source_id, request, given)
+        if FIELDS[field].derive is not None:
+            FIELDS[field].derive(case_id)
         from app import analysis_snapshot
         analysis_snapshot.invalidate(case_id)
     return {"case_id": str(case_id), "import_id": source_id, "started": False}
@@ -128,9 +155,9 @@ def write(case_id, source_id, request, places=()):
 def told(case_id, field):
     """The answers in force for ``field``: [{source_id, record_no, member_path, source_row, value, at}]."""
     from app.table_cancellation_links import active_support_sql
+    active = [row["source_id"] for row in db.q_raw(f"select p.source_id from import_sources p where p.case_id=? and {active_support_sql('p')}", [case_id])]
+    said, contained = f"json_extract_string(details_json,'$.{FIELD}') said", f"contains(details_json,'\"{FIELD}\"')"
     return [{**{key: row[key] for key in ("source_id", "record_no", "member_path", "source_row")}, "value": item["value"], "at": item["at"]}
-            for row in db.q_raw(f"""select r.source_id,r.record_no,r.member_path,r.source_row,json_extract_string(r.details_json,'$.{FIELD}') said
-                from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-                where r.case_id=? and contains(r.details_json,'"{FIELD}"') and {active_support_sql('p')}
-                order by r.source_id,r.record_no""", [case_id])
+            for row in db.q_raw(f"""with noted as materialized ({db.noted_sql(case_id, active, said, contained)})
+                select * from noted order by source_id,record_no""")
             for item in json.loads(row["said"]) if item["field"] == field]

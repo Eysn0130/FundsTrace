@@ -220,6 +220,9 @@ def test_an_exact_return_stays_distinct_when_its_rows_arrive_separately(client, 
     from test_reversal_active_support import upload
 
     rows = dict(zip("SPR", _different_clocks(True)))
+    # Numbers a bank issues: short counters leave open whether two rows minutes apart are one payment.
+    for row, number in zip(rows.values(), ("20260812091001K7731904", "20260812091501Q4028816", "20260812092001X9913057")):
+        row[8] = number
     rows["T"] = posted("09:16:01", "", flag="进", mark="冲正", number=rows["P"][8])
     case = make_case()
     docs = {k: upload(client, case, rows, k) for k in "SRPT"}

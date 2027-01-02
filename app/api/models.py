@@ -32,6 +32,11 @@ class CurrencyCount(ContractModel):
     count: int
 
 
+class CurrencyFiles(ContractModel):
+    waiting: int
+    answered: int
+
+
 class OpenRowTotal(ContractModel):
     currency: str
     count: int
@@ -128,6 +133,10 @@ class ImportCoverage(ContractModel):
     non_monetary_records: int
     cancelled_records: int = 0
     excluded_flows: int = 0
+    # Rows of the files that stand: the halves of reversal pairs found from the rows themselves, beside those
+    # ``cancelled_records`` holds by a cancellation reference, and payments whose original says they did not go through.
+    reversed_records: int = Field(default=0, exclude_if=lambda count: not count)
+    failed_records: int = Field(default=0, exclude_if=lambda count: not count)
     # Files and sheets that were not read. Each of ``unread_file_records``, counted in unresolved_records, stands for a whole one.
     unread_files: int = Field(default=0, exclude_if=lambda count: not count)
     unread_sheets: int = Field(default=0, exclude_if=lambda count: not count)
@@ -219,6 +228,8 @@ class CaseStats(ContractModel):
     undecided_rows: list[OpenRowTotal] = Field(default_factory=list, exclude_if=lambda rows: not rows)
     # The rows the user gave a direction.
     answered_rows: int = Field(default=0, exclude_if=lambda count: not count)
+    # The accounts of files that ask for the currency of their rows, and those the user answered for.
+    currency_files: CurrencyFiles | None = Field(default=None, exclude_if=lambda value: value is None)
     # The files that count as they were judged beside one withdrawn since, until each is replaced or withdrawn; every
     # file with payments while their books are being compared or could not be.
     unjudged_files: int = Field(default=0, exclude_if=lambda count: not count)
@@ -288,6 +299,8 @@ class PreviewFlow(ContractModel):
 class Flow(PreviewFlow):
     # Whether it and another payment may be one, or its own row asks something: the question is open.
     undecided: bool = Field(default=False, exclude_if=lambda undecided: not undecided)
+    # What its originals write in a remark column beside the summary, each under its heading (备注：…).
+    source_remarks: str = Field(default="", exclude_if=lambda text: not text)
     source_ledger: SourceLedgerInfo | None = None
     amount: Amount | None
     observation_ids: list[Identifier] = Field(default_factory=list)
@@ -1027,6 +1040,14 @@ class PartyColumn(ContractModel):
     use: Literal["account", "name", "both", "none"]
 
 
+class MemberMapping(ContractModel):
+    """The columns the user chose for one file of an archive, as the whole mapping of that file alone; a null
+    mapping returns it to the automatic reading. Files not named keep what was chosen for them before."""
+    member_path: ReadyMember
+    mode: Literal["A", "B"]
+    mapping: dict[str, str] | None
+
+
 class RowDirection(ContractModel):
     """One original row whose direction its source leaves open, and what the user says; null takes the answer back."""
     member_path: ReadyMember
@@ -1061,6 +1082,24 @@ class RowDirectionsRequest(ContractModel):
     rows: list[RowDirection] = Field(min_length=1, max_length=256)
 
 
+class CurrencyQuestion(ContractModel):
+    """The rows of one account that a file lists without a currency; ``proven``: the currency others of its rows are proven in."""
+    source_id: str
+    member_path: str
+    source_row: int
+    filename: str
+    account: str
+    rows: int
+    proven: str
+    value: str | None
+
+
+class CurrencyQuestionList(ContractModel):
+    case_id: Identifier
+    currencies: list[str]
+    items: list[CurrencyQuestion]
+
+
 class ImportAnswer(ContractModel):
     """What the user says of a table at the original row that asks for it; null takes it back."""
     member_path: ReadyMember
@@ -1091,6 +1130,8 @@ class RepreviewRequest(ContractModel):
     direction_values: list[DirectionValues] | None = Field(default=None, max_length=64)
     # Repreview only: every open column the user has explained, so that leaving one out withdraws it.
     party_columns: list[PartyColumn] | None = Field(default=None, max_length=64)
+    # Repreview only: the columns chosen for single files of an archive.
+    member_mappings: list[MemberMapping] | None = Field(default=None, min_length=1, max_length=64)
 
 
 class CommitRequest(RepreviewRequest):
@@ -1513,9 +1554,11 @@ class SameSidePairCandidate(ContractModel):
     kept: Literal["left", "right", "other"] | None = None
     amount_difference: Amount | None = None
     # Where one table lists the same rows under two own numbers, one answer
-    # (or taking it back) holds for this many rows of these two numbers.
+    # (or taking it back) holds for this many rows of these two numbers. No
+    # accounts: two files list them. The amounts of one side, by currency.
     covers_rows: int | None = None
     covers_accounts: list[str] | None = None
+    covers_amounts: dict[str, Amount] | None = None
 
 
 class SameSidePairPage(ContractModel):

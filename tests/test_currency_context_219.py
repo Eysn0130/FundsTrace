@@ -237,11 +237,11 @@ def test_stale_preview_requires_a_fresh_decision_and_current_rows_can_be_withdra
     assert not database.q_raw("select source_id from import_sources where case_id=?", [cid])
     fresh = preview(client, cid, content)
     [saved] = database.q_raw("select request_json from import_sessions where import_id=?", [fresh["import_id"]])
-    assert json.loads(saved["request_json"])["_readings"]["unit_statement"] == 10
+    assert json.loads(saved["request_json"])["_readings"]["unit_statement"] == 11
     job = complete(client, cid, fresh)
     assert job["stage"] == "done"
     result = job["result"]
-    assert result["ok"] == 1 and result["readings"]["unit_statement"] == "unit-statement-reading-v10"
+    assert result["ok"] == 1 and result["readings"]["unit_statement"] == "unit-statement-reading-v11"
     cold_reopen(database)
     assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "1.03"}])
     base = f"/api/v1/cases/{cid}/sources/{result['source_id']}"

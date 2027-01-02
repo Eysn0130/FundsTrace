@@ -710,7 +710,7 @@ def _former_ready(client, case_id, monkeypatch, blob, versioned=False):
     # F77 (2026-12-09): a placeholder transaction number states no number: version 7.
     # V28 adds the complete instruction to v27's separate cell evidence.
     # Verify the new preview before removing its version for this old request.
-    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 28
+    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 29
     if not versioned:
         del request[import_posting_overlap.POSTING_IDENTITY_KEY]
         db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])

@@ -17,7 +17,13 @@ bank's own in common
 Neither tells, the counterparties may be one           both count, and are asked, a quarter of an hour apart at most
                                                        and where the files overlap
 One second, which one of the two writes more finely    as two rows of one second: one payment, but for what differs
+One clock, and only one of them writes an offset       one payment where the bank's number or the balance proves it;
+(``_one_clock``)                                       else both count, and are asked
 =====================================================  ================================================================
+
+A time without an offset keeps its clock and gains no zone (ruling of 2027-01-02). Only to find the rows that may be one
+payment is it set beside China's time of a row that writes an offset, and beside the very clock that row writes: exports
+often put Z or another offset on local time.
 
 Rows of two files meet one to one, those that write most alike first. What one file lists several times within minutes are
 payments of their own and are never compared with each other. That two files agree otherwise keeps no pair quiet: each
@@ -49,18 +55,21 @@ WEIGHED, ORDERED = 200, 250_000
 
 NUMBER, BALANCE, TIME = "number", "balance", "time"
 BOTH = "number and balance"
+# Where two rows meet: a time with an offset in China's time. No row is stored or shown so.
+_MOMENT = "coalesce(trade_time_utc+interval 8 hour,trade_time)"
 
 
 class Pair(NamedTuple):
     """Two flows that may be one payment: what they share (``kind``), whether that proves it, how far apart they are, and
     whether they write two numbers that tell nothing: one is a counter's, a short one or a voucher's, or the two are of unlike
-    kinds (``same_side_pairs._BankNumbers``)."""
+    kinds (``same_side_pairs._BankNumbers``); ``named`` whether they name one counterparty."""
     left: int
     right: int
     kind: str
     one: bool
     apart: timedelta
     counted: bool = False
+    named: bool = False
 
 
 # The files whose rows state a flow; the sheets of one workbook are one file.
@@ -77,12 +86,12 @@ def _legs(case_id):
     """``(rows, {id: files})``: the flows with another of their own account, side, amount and currency within reach, in a
     file that does not write as many such rows at the very moment of the first."""
     from .same_side_pairs import _book, _spelled, _standing_flows
-    reach = """(partition by own,currency,paid,amount,utc order by moment
+    reach = """(partition by own,currency,paid,amount order by moment
                 range between interval 1 day preceding and interval 1 day following)"""
     legs = db.q_raw(f"""
             with legs as materialized (
               select id,self_account own,coalesce(currency,'') currency,payer_account=self_account paid,amount,balance,
-                     coalesce(balance::varchar,'') held,trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) moment,trim(coalesce(trade_no,'')) number,
+                     coalesce(balance::varchar,'') held,trade_time_utc is not null utc,{_MOMENT} moment,trade_time wall,trim(coalesce(trade_no,'')) number,
                      coalesce(case when payer_account=self_account then payee_account else payer_account end,'') other,
                      coalesce(trim(case when payer_account=self_account then payee_name else payer_name end),'') called,
                      trim(coalesce(summary,'')) summary
@@ -92,7 +101,7 @@ def _legs(case_id):
                 and id in (select id from {_standing_flows(case_id)} where case_id=?)
             ), wanted as materialized (
               select id,own,currency,paid,amount,utc,moment,number,held,other,called from legs window reach as {reach}
-              qualify min(moment) over reach<>max(moment) over reach
+              qualify min(moment) over reach<>max(moment) over reach or bool_or(utc) over reach<>bool_and(utc) over reach
             ), filed as materialized ({_FILES}
             ), stated as (
               select own,currency,paid,amount,utc,moment,number,held,other,called,file,count(*) n from wanted join filed using(id) group by all
@@ -119,9 +128,21 @@ def _dated(row):
     return not row["utc"] and row["moment"].time() == time.min
 
 
+def _crossed(one, other):
+    """Whether only one of the two writes its time with an offset."""
+    return one["utc"] != other["utc"]
+
+
+def _one_clock(one, other):
+    """Whether only one of two rows writes an offset and both write one second: in China's time, or by the clocks alone."""
+    return _crossed(one, other) and (_second(one) == _second(other) or one["wall"].replace(microsecond=0) == other["wall"].replace(microsecond=0))
+
+
 def _comparable(one, other):
     """Whether the times of two rows, the earlier first, are two and less than a day apart. A row that states only its day
     is compared with the rows of that day elsewhere (``same_side_pairs._dated``, ``_half_timed``)."""
+    if _crossed(one, other):
+        return other["moment"] - one["moment"] < WITHIN
     return timedelta(0) < other["moment"] - one["moment"] < WITHIN and (
         one["moment"].date() != other["moment"].date() or not _dated(one) or _finer(one, other))
 
@@ -136,7 +157,7 @@ class _Slot:
         moments = defaultdict(lambda: defaultdict(list))
         for row in self.rows:
             for file in files[row["id"]]:
-                moments[row["moment"]][file].append(row)
+                moments[row["utc"], row["moment"]][file].append(row)  # Beside an offset nothing but ``_tell`` shows a twin.
         for placed in moments.values():
             for here, there in combinations(sorted(placed), 2):
                 left = [row for row in placed[here] if there not in files[row["id"]]]
@@ -253,16 +274,16 @@ class _Books:
         setup = f"""
             with wanted as materialized (
               select id,self_account own,coalesce(currency,'') currency,payer_account=self_account paid,amount,balance,
-                     trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) moment,trim(coalesce(trade_no,'')) number
+                     {_MOMENT} moment,trim(coalesce(trade_no,'')) number
               from {_spelled(case_id, _book(case_id))} where case_id=? and self_account in (select unnest(?::varchar[]))
                 and trade_time is not null and amount<>0 and id in (select id from {_standing_flows(case_id)} where case_id=?)
             ), filed as materialized ({_FILES}), placed as materialized (select w.*,f.file from filed f join wanted w using(id))"""
         given = [case_id, owns, case_id, case_id]
         # ``moves``: the balances of the file say something: they do not stand still while money moves.
         self.spans, self.moves = {}, set()
-        for row in db.q_raw(setup + """ select own,file,utc,min(moment) first,max(moment) last,count(distinct balance) balances,count(*) n
+        for row in db.q_raw(setup + """ select own,file,min(moment) first,max(moment) last,count(distinct balance) balances,count(*) n
                 from placed group by all""", given):
-            self.spans[row["own"], row["file"], row["utc"]] = row["first"], row["last"]
+            self.spans[row["own"], row["file"]] = row["first"], row["last"]
             if row["balances"] > 1 or row["n"] == 1:
                 self.moves.add((row["own"], row["file"]))
         numbered = sorted({slot.rows[0]["own"] for slot in slots if any(row["number"] for row in slot.rows)})
@@ -291,7 +312,7 @@ class _Books:
     def overlap(self, one, other, files):
         """Whether each of the two rows lies within the time a file of the other covers, but for the reach."""
         def within(row, place):
-            span = self.spans.get((row["own"], place, row["utc"]))
+            span = self.spans.get((row["own"], place))
             return span and span[0] - CLOSE <= row["moment"] <= span[1] + CLOSE
         return any(within(one, there) and within(other, here) for here in files[one["id"]] for there in files[other["id"]])
 
@@ -316,11 +337,13 @@ def _tell(one, other, books, files):
         return (BALANCE, False) if even else None
     if real and even:
         return BOTH, not books.came_back(one, other)
+    if _one_clock(one, other) and (real or even):
+        return NUMBER if real else BALANCE, party != "apart" and not apart and not books.came_back(one, other)
     if not real and (apart or party == "apart"):
         # A number that is a counter's or a batch's outweighs neither another balance nor another counterparty.
         return None
     kind = NUMBER if real else BALANCE if even else TIME
-    if _finer(one, other) and not apart:
+    if _finer(one, other) and not apart and not _crossed(one, other):
         # As two rows of one second: what only one of them writes, or both write otherwise, is asked.
         return kind, party == "same" and (kind != TIME or not (
             numbers != "same" and (one["number"] or other["number"]) or balances != [None, None]
@@ -356,7 +379,19 @@ def _matched(slot, books):
                     weighed += 1
                     if (told := _tell(row, later, books, files)) and told[0] != TIME:
                         found[row["id"], later["id"]] = row, later, told
-    rank = {BOTH: 0, NUMBER: 1, BALANCE: 2}
+    if len({row["utc"] for row in slot.rows}) > 1:
+        # One clock, or the day alone beside a time of that day: however far apart the offset sets them.
+        clocks = defaultdict(list)
+        for row in slot.rows:
+            for clock in {_second(row), row["wall"].replace(microsecond=0), *([row["moment"].date()] if row["utc"] or _dated(row) else ())}:
+                clocks[clock].append(row)
+        for listed in clocks.values():
+            bare, zoned = ([row for row in listed if row["utc"] is utc] for utc in (False, True))
+            for row, later in islice(((one, other) if one["moment"] <= other["moment"] else (other, one) for one in zoned for other in bare), ORDERED):
+                if (row["id"], later["id"]) not in found and slot.loose(row, later) and not _taken_back(slot, books, row, later) and (
+                        told := _tell(row, later, books, files)):
+                    found[row["id"], later["id"]] = row, later, told
+    rank = {BOTH: 0, NUMBER: 1, BALANCE: 2, TIME: 3}
     for entry in sorted(found.values(), key=lambda entry: (rank[entry[2][0]], not entry[2][1], entry[1]["moment"] - entry[0]["moment"],
                                                            entry[0]["moment"], entry[0]["id"], entry[1]["id"])):
         take(*entry)
@@ -484,7 +519,7 @@ def pairs(case_id, bank=None):
     for row in legs:
         # Told below, for the rows that are left: until then a number that differs makes no twin.
         row["counter"] = False
-        listed[row["own"], row["currency"], row["paid"], row["amount"], row["utc"]].append(row)
+        listed[row["own"], row["currency"], row["paid"], row["amount"]].append(row)
     slots = [slot for rows in listed.values() if (slot := _Slot(rows, files)).open()]
     if not slots:
         return []
@@ -512,8 +547,16 @@ def pairs(case_id, bank=None):
         return []
     books = _Books(case_id, slots)
     return [Pair(min(one["id"], other["id"]), max(one["id"], other["id"]), kind, proved, other["moment"] - one["moment"],
-                 _number_text(one["stated"], other["stated"]) == "distinct" and (_counted(one, other) or not bank.of_a_kind(one["id"], other["id"])))
+                 _number_text(one["stated"], other["stated"]) == "distinct" and (_counted(one, other) or not bank.of_a_kind(one["id"], other["id"])),
+                 _party((one["other"], one["called"]), (other["other"], other["called"])) == "same")
             for slot in slots for one, other, kind, proved in _matched(slot, books)]
+
+
+def own_prints(case_id):
+    """``(pairs, rows)``: the pairs of two files that name one counterparty. Such a row is no print of a payment to another one."""
+    from .same_side_pairs import _rows
+    near = {pair[:2] for pair in pairs(case_id) if pair.named}
+    return near, _rows(case_id, {flow_id for pair in near for flow_id in pair}) if near else {}
 
 
 def compared(case_id, bank=None):

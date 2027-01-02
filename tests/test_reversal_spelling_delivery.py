@@ -32,9 +32,9 @@ def check_receipt(client, cid, ext, word, kept, fee, *, source_id=None):
         source_id = source["source_id"]
     assert source["source_id"] == source_id
     page = client.get(base + f"/imports/{source_id}/records", params={"include_preview": False}).raise_for_status().json()
-    assert page["readings"]["amount_sign"] == "amount-sign-reading-v34"
+    assert page["readings"]["amount_sign"] == "amount-sign-reading-v35"
     if ext == "xlsx":
-        assert page["readings"]["table_structure"] == "table-structure-reading-v38"
+        assert page["readings"]["table_structure"] == "table-structure-reading-v39"
     else:
         assert "table_structure" not in page["readings"]
     offset = 1 if ext == "csv" else 3
@@ -44,7 +44,8 @@ def check_receipt(client, cid, ext, word, kept, fee, *, source_id=None):
     expected_marks = [3] if fee else []
     assert [i for i, row in enumerate(rows, 1) if sign.SUSPECT_REASON_FIELD in row["details"]] == expected_marks
     assert not any(sign.QUESTION in row["details"] for row in rows)
-    assert not source_ledger.open_questions(cid)
+    # A reversal nothing proves counts and stays open (ruling of 2027-01-02).
+    assert [(q["state"], q["record_no"]) for q in source_ledger.open_questions(cid)] == [("counted", rows[i - 1]["record_no"]) for i in expected_marks]
     suspects = source_ledger.reversal_suspects(cid, [int(f["id"]) for f in flows])
     assert set(map(str, suspects)) == {str(rows[i - 1]["flow_id"]) for i in expected_marks}
     if fee:
@@ -59,7 +60,7 @@ def check_receipt(client, cid, ext, word, kept, fee, *, source_id=None):
             "CNY", AMOUNTS[i - 1], BALANCES[i - 1], TIMES[i - 1])
         assert (flow["payer_account"], flow["payee_account"]) == ((PARTY, OWN) if i % 2 else (OWN, PARTY))
         assert flow["summary"] == (word if i == 3 else "转账")
-        assert not flow.get("undecided")
+        assert bool(flow.get("undecided")) == (i in expected_marks)
         if ext == "csv":
             assert flow["trade_no"] == f"SYN{i - 1}"
     if kept == PAIRED:

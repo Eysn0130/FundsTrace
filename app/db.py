@@ -12,7 +12,7 @@ from contextlib import ExitStack, contextmanager, nullcontext, suppress
 
 import duckdb
 
-from . import duckdb_engine, foreground, write_resources
+from . import disk_space, duckdb_engine, foreground, write_resources
 from .paths import ROOT, BUNDLE_DIR, DATA_DIR
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -842,8 +842,7 @@ def canvases_beside():
 
 def canvas_write(operation, size=0):
     """``operation(connection)`` in one transaction. It may read ``cases`` and ``canvases`` and write ``canvases``
-    or ``default_canvas_layouts``,
-    by ``size`` characters.
+    or ``canvas_drafts``, by ``size`` characters.
 
     Saving a canvas needs a few rows of its own, and waited minutes while an import of a large case held the
     writers' lock. While the holder says so (``canvases_beside``) it runs on a connection of its own instead:
@@ -976,11 +975,16 @@ create table if not exists focus_nodes (
     primary key (case_id, account)
 );
 
--- How the default canvas was left: JSON of positions, direction and hand-made lines. It has no row in canvases.
-create table if not exists default_canvas_layouts (
-    case_id integer primary key,
-    layout varchar,
-    updated_at timestamp default current_timestamp
+-- What the user made on a canvas since it was last saved under its name. The default canvas (0) has no name and keeps
+-- all of it here. ``revision`` is renewed with every write and every named save, so that a page that read an earlier
+-- one cannot write over it. ``draft`` is null once the named save holds the work.
+create table if not exists canvas_drafts (
+    case_id integer not null,
+    canvas_id bigint not null,
+    draft varchar,
+    revision varchar not null,
+    updated_at timestamp default current_timestamp,
+    primary key (case_id, canvas_id)
 );
 
 -- A traced step the rule could not decide (F31): the anchor's dot on that canvas.
@@ -1423,6 +1427,20 @@ create table if not exists same_side_own_prints (
     case_id integer not null, flow_id bigint not null,
     primary key (case_id, flow_id)
 );
+-- Rows whose original states no currency, and the currency it probably is (assumed_currency.py): what they are compared in,
+-- settled where a row that states it counts them, file names the original that asks whether the row is in it.
+create table if not exists assumed_currencies (
+    case_id integer not null, flow_id bigint not null, currency varchar not null,
+    compared boolean not null, settled boolean not null, file varchar,
+    primary key (case_id, flow_id)
+);
+-- Such rows that another account's book states, or may state, as one payment in a foreign currency: they show that one,
+-- ``joined`` where the two are counted once, else while the question between the two books is open. ``told``: the user
+-- said the currency of the rows of their file.
+create table if not exists lent_currencies (
+    case_id integer not null, flow_id bigint not null, currency varchar not null, joined boolean not null, told boolean not null,
+    primary key (case_id, flow_id)
+);
 -- Same-side decisions are case facts: append-only, packaged (format 9). Each
 -- side names the original rows (source digest and size, member path and
 -- digest, physical row) of one flow when the user answered.
@@ -1666,6 +1684,11 @@ def _migrate(c):
         c.execute("drop table tracked_flows")
         c.execute("alter table tracked_flows_new rename to tracked_flows")
 
+    # The default canvas kept its arrangement alone in a table of its own. It is a draft like any other now.
+    if c.execute("select 1 from information_schema.tables where table_name='default_canvas_layouts'").fetchone():
+        c.execute("insert or ignore into canvas_drafts select case_id, 0, layout, 'arrangement', updated_at from default_canvas_layouts")
+        c.execute("drop table default_canvas_layouts")
+
 
 def _migrate_source_operations(c):
     # Only explicit operation evidence is portable. Never infer ownership from
@@ -1822,6 +1845,8 @@ def con():
                     and feedback_proofs all start there): such a case has none, and need not look.
                     ``paired``: with the rows of a pair that stands in two files (case_reversals)."""
                     scope = (lambda alias: f"and {alias}.case_id={case}") if case is not None else (lambda alias: "")
+                    lent, shown = ("", "") if paired else (
+                        "left join lent_currencies lent on lent.case_id=f.case_id and lent.flow_id=f.id", "lent.currency,")
                     across = "" if paired else """anti join (select case_id,flow_id from case_reversals
                       where paired and flow_id is not null) x on x.case_id=f.case_id and x.flow_id=f.id"""
                     nonfinancial = f"""nonfinancial as materialized (
@@ -1829,7 +1854,8 @@ def con():
                         on l.case_id=f.case_id and l.flow_id=f.id
                       where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
                     ), printed_twins as materialized ({source_ledger.open_currency_twins_sql(case)})
-                    select f.* replace(coalesce(twin.currency,f.currency) as currency) from {rows} f
+                    select f.* replace(coalesce({shown}twin.currency,f.currency) as currency) from {rows} f
+                    {lent}
                     left join printed_twins twin on twin.case_id=f.case_id and twin.flow_id=f.id and twin.flow_id=twin.kept_id
                     anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
                     anti join (select * from printed_twins where flow_id<>kept_id) again on again.case_id=f.case_id and again.flow_id=f.id
@@ -2230,6 +2256,7 @@ def insert_dataframe(table, df, columns):
 def _start_ckpt():
     """周期性 checkpoint：把 WAL 合并进主文件并清空 WAL。
     大批量导入期间（_busy）避让，导入完成后再尝试合并。
+    磁盘快满时也不合并：合并写到一半失败，DuckDB 会停用整个连接，须重新打开程序。日志留着，重开时照读。
     周期与重试不构成异常断电下的数据损失上限或损坏恢复保证。"""
     global _ckpt_started
     if _ckpt_started:
@@ -2241,13 +2268,13 @@ def _start_ckpt():
         while True:
             time.sleep(60)
             try:
-                if _busy:
+                if _busy or disk_space.low():
                     continue
                 with _lock:
                     if _con is not None and not getattr(_transaction_state, "depth", 0):
                         _con.execute("checkpoint")
             except Exception:
-                pass  # checkpoint 失败不影响服务，下个周期重试
+                pass  # 被打断等：下个周期重试。连接已停用的，由各请求说明（disk_space）
 
     threading.Thread(target=loop, daemon=True).start()
 
@@ -2276,6 +2303,14 @@ def q(sql, params=None):
         if "trade_time" in row and row.get("trade_time_original"):
             row.update(transaction_time.public(row))
     return clean(rows)
+
+
+def noted_sql(case_id, source_ids, columns, where="true"):
+    """The records of these originals with ``columns`` taken from their notes (details_json), for a materialized CTE. A
+    join that carries the notes themselves needs room for all of them: several GB in a case of over a million records."""
+    named = ",".join("'" + str(source_id).replace("'", "''") + "'" for source_id in sorted(source_ids)) or "null"
+    return (f"select source_id,record_no,member_path,source_row,{columns} from import_records"
+            f" where case_id={int(case_id)} and source_id in ({named}) and {where}")
 
 
 def case_flows(case_id):

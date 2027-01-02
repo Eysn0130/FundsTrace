@@ -446,13 +446,28 @@ from .cases import ServiceError
 #      the confirmed book balance column in trial parsing. Service footers
 #      and currency cells of an entry no longer split an account. Keep
 #      ambiguous posting serials and explicit CNY balance units intact.
-REREAD_GENERATION = 127
+# 128  Amount sign v35 defers an unsigned amount when the sign convention
+#      of that currency in its region is contradicted and the book shows
+#      no step. Structure v39 preserves a minute with an explicit offset,
+#      and reads 交易时间戳 and its kin before the posting day beside them.
+#      unit-statement-reading-v11 takes no currency from the letters of a
+#      customer's or a voucher's number. A column no rule knows holds no row
+#      whose own currency column names its currency.
+#      posting-identity-v29: a balance that stays the same while money moves
+#      is no balance beside another file's. It reads like an empty column,
+#      where the two files list the same payments on the days both cover.
+#      A written reversal nobody could pair stays open with its payment, and
+#      记账摘要 or Narration is read as the remark of the entry.
+#      Structure v39 also closes a line without a payment on listed wording only
+#      (漏打一笔，见凭证 stays open), and takes 0.00 without a time, an account
+#      or a balance for no payment.
+REREAD_GENERATION = 128
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {127: "29bb8470e1fe2deea0525274e6aacdd9"}
+READINGS_PINNED = {128: "67e114f58532caa3f3011792d41c919c"}
 
 
 def readings_digest():
@@ -567,7 +582,7 @@ UPDATED_AGAIN = "程序在重读之后又更新过，上一修订不能一键退
 NOTHING_TO_REVERT = "当前没有可以退回的升级重读"
 # User data that is not part of a revision: canvases keep their layout, main
 # marks and identity notes stay as the user left them, receipts are history.
-_KEPT = {"account_ids", "account_photos", "analysis_state", "canvases", "default_canvas_layouts", "focus_nodes", "import_sessions",
+_KEPT = {"account_ids", "account_photos", "analysis_state", "canvas_drafts", "canvases", "focus_nodes", "import_sessions",
          "import_intake_entries", "import_intake_files", "import_intake_sessions",
          "main_accounts", "tracked_flows", "case_rereads"}
 _SAMPLES = 100

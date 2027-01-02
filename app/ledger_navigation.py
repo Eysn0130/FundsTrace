@@ -41,7 +41,7 @@ SHARED, SUM_ALONE = "balance_share", "equal_sum_alone"
 PAYMENT_RETURNED = "payment_returned"
 # A cheap superset of the return memos below, also used when a credit arrives or goes.
 RETURN_CREDIT = """f.self_account=f.payee_account and f.payer_account is distinct from f.payee_account
-    and (contains(f.summary,'退') or contains(f.summary,'原'))"""
+    and regexp_matches(f.summary,'[退原返拒败敗符冲沖撤抹红紅]')"""
 
 
 def _anchor_day(case_id, anchor, source, params):
@@ -396,32 +396,81 @@ def _by_balances(case_id, account, anchor, decision, direction):
 
 # A tax rebate, a fee for a return or an unsuccessful return request does
 # not dispute a payment. A separate positive clause must still be considered.
-_NOT_PAYMENT_RETURN = re.compile(r"退[税稅]|退[汇匯款货貨回]\s*(?:手续费|手續費|失败|失敗|未成功|申请|申請)")
+_NOT_PAYMENT_RETURN = re.compile(r"退[税稅]|退[汇匯款货貨回票还還]\s*(?:手续费|手續費|失败|失敗|未成功|申请|申請)")
+# What a bank itself writes on money it sends back: it may come from an account of the bank's own, whoever was paid.
+_BANK_SENT_BACK = "退汇|退匯|退回|退票|拒付|失败|失敗|不符"
+_GIVEN_BACK = "退款|退货|退貨|退还|退還|返还|返還"
+_NOT_GIVEN_BACK = re.compile(f"(?:[未非不没沒无無]|没有|沒有|未经|未經|未被)\\s*(?:{_BANK_SENT_BACK}|{_GIVEN_BACK})")
+_NUMBER_IN_TEXT = re.compile(r"(?<![0-9A-Za-z])(?=[0-9A-Za-z]*[0-9])[0-9A-Za-z]{6,}(?![0-9A-Za-z])")
 
 
 def _return_index(case_id, account):
-    """Index only booked credits of this ledger, once per locked reading.
+    """({(currency, number): credits that write it}, {(currency, amount): credits}) of the booked credits of this
+    ledger whose text speaks of a return, once per locked reading.
 
-    The posting reader owns the wording and reference grammar. Keep complete
-    references distinct (including longer numbers with a common prefix).
-    A reference-free credit needs both the same peer and the exact amount.
+    Complete numbers stay distinct (a longer one with a common prefix is another). Each credit says what else
+    explains it: ``named``, the payments whose own number it writes, and ``elsewhere``, that this account had paid
+    its sender as much before.
     """
-    from . import table_amount_sign
+    from . import reversal_spelling, table_amount_sign
 
-    index = {}
+    flows, credits = _flows(case_id, account), []
     for credit in db.q_raw(f"""select f.id,f.currency,f.payer_account,f.amount,f.summary,f.trade_time,f.trade_time_utc
-            from {_flows(case_id, account)} f where f.case_id=? and f.self_account=? and {RETURN_CREDIT}""",
-                           [case_id, account]):
+            from {flows} f where f.case_id=? and f.self_account=? and {RETURN_CREDIT}""", [case_id, account]):
         memo = _NOT_PAYMENT_RETURN.sub(" ", credit["summary"])
-        if not (table_amount_sign.came_back(memo) or table_amount_sign.reversal(memo)):
+        text = _NOT_GIVEN_BACK.sub(" ", reversal_spelling.words(memo))
+        bank = bool(re.search(_BANK_SENT_BACK, text)) or table_amount_sign.reversal(memo)
+        if not (bank or re.search(_GIVEN_BACK, text) or table_amount_sign.came_back(memo)):
             continue
         numbers = {number for part in re.split("(?=原)", memo) if (number := table_amount_sign.original_number(part))}
-        if numbers:
-            for number in numbers:
-                index.setdefault((credit["currency"], number), []).append(credit)
-        elif credit["payer_account"]:
-            index.setdefault((credit["currency"], credit["payer_account"], credit["amount"]), []).append(credit)
-    return index
+        credits.append({**credit, "bank": bank, "numbers": numbers | set(_NUMBER_IN_TEXT.findall(memo)),
+                        "named": set(), "elsewhere": False})
+    by_number, by_amount = {}, {}
+    for credit in credits:
+        if credit["amount"] is not None:
+            by_amount.setdefault((credit["currency"], Decimal(credit["amount"])), []).append(credit)
+        for number in credit["numbers"]:
+            by_number.setdefault((credit["currency"], number), []).append(credit)
+    if by_number:
+        for paid in db.q_raw(f"""select id,currency,amount,trim(trade_no) number from {flows}
+                where case_id=? and self_account=? and payer_account=? and payee_account is distinct from payer_account
+                  and trim(trade_no) in (select unnest(?::varchar[]))""",
+                             [case_id, account, account, sorted({number for _, number in by_number})]):
+            for credit in by_number.get((paid["currency"], paid["number"]), ()):
+                if None not in (paid["amount"], credit["amount"]) and Decimal(paid["amount"]) >= Decimal(credit["amount"]):
+                    credit["named"].add(int(paid["id"]))
+    if by_id := {credit["id"]: credit for credit in credits if credit["payer_account"] and not credit["bank"]}:
+        for found in db.q_raw(f"""select c.id from (select unnest(?::bigint[]) id) k join {flows} c on c.id=k.id
+                where exists(select 1 from {flows} p where p.case_id=? and p.self_account=? and p.payer_account=?
+                    and p.payee_account=c.payer_account and p.currency=c.currency and p.amount>=c.amount
+                    and p.trade_time<=c.trade_time)""",
+                              [sorted(by_id), case_id, account, account]):
+            by_id[found["id"]]["elsewhere"] = True
+    return by_number, by_amount
+
+
+def _returns_of(case_id, account):
+    return _once(("returns", case_id, account), lambda: _return_index(case_id, account))
+
+
+def _may_return(paid, credit):
+    """Whether a credit of the payment's amount that speaks of a return, and does not write its number, may be its return.
+
+    A number in the text (a date, a batch, an account) speaks against it only where it is another payment's of the
+    account. So does a sender the payment did not go to, unless the words are the bank's own or the account had never
+    paid that sender as much: then nothing else explains the credit."""
+    if credit["named"]:
+        return False
+    sender = credit["payer_account"]
+    return (not sender or not paid["payee_account"] or sender == paid["payee_account"]
+            or credit["bank"] or not credit["elsewhere"])
+
+
+def returns_told_by_payments(case_id, account):
+    """{(currency, amount)} of the credits whose reading another payment of the account may change (``_may_return``)."""
+    _, by_amount = _returns_of(case_id, account)
+    return {key for key, credits in by_amount.items() if any(
+        credit["numbers"] or credit["payer_account"] and not credit["bank"] for credit in credits)}
 
 
 def return_disputes(case_id, account, payments):
@@ -430,14 +479,15 @@ def return_disputes(case_id, account, payments):
     A named partial or conflicting credit also leaves the destination open.
     Neither the funding of the debit nor either booked movement changes.
     """
-    index = _once(("returns", case_id, account), lambda: _return_index(case_id, account))
-    if not index:
+    by_number, by_amount = _returns_of(case_id, account)
+    if not (by_number or by_amount):
         return False
     for paid in payments:
         if paid["payer_account"] != account:
             continue
-        keys = ((paid["currency"], paid["trade_no"]), (paid["currency"], paid["payee_account"], Decimal(paid["amount"])))
-        credits = [credit for key in keys for credit in index.get(key, ())]
+        credits = [*by_number.get((paid["currency"], (paid["trade_no"] or "").strip()), ()),
+                   *(credit for credit in by_amount.get((paid["currency"], Decimal(paid["amount"])), ())
+                     if _may_return(paid, credit))]
         if not credits:
             continue
         # Exclude only a credit strictly earlier at the precision printed.

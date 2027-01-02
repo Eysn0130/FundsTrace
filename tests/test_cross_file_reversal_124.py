@@ -556,7 +556,8 @@ def test_a_new_payment_after_the_return_can_only_compete_as_a_possible_copy(clie
     if not one_statement:
         # Two files may have printed the same debit. Until decided, neither may leave the count.
         pending = _money(client, cid, 3, CNY="30.03")
-        assert {row["trade_time"] for row in pending if row.get("undecided")} == {debit["交易时间"], after["交易时间"]}
+        assert {row["trade_time"] for row in pending if row.get("undecided")} == {
+            debit["交易时间"], after["交易时间"], back["交易时间"]}  # The return is as open as the payment it names.
         answer("separate")
     [remaining] = [row for row in _money(client, cid, 1, CNY="10.01") if not row["source_ledger"]]
     assert remaining["trade_time"] == after["交易时间"]
@@ -671,4 +672,4 @@ def test_an_old_complete_cache_with_no_cross_file_return_is_rebuilt_on_open(clie
         _settle(cid)
         _paired(client, cid, debit, back)
         assert database.q_raw("select policy from mirror_state where case_id=?", [cid]) == [
-            {"policy": "ledger-mirror-pairs-v94"}]
+            {"policy": "ledger-mirror-pairs-v95"}]

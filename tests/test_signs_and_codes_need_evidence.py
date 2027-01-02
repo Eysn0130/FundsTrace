@@ -947,12 +947,13 @@ def test_a_table_nothing_explains_asks_once_on_its_earliest_row(balances, newest
 @NEWEST
 @pytest.mark.parametrize("place,cell,first", ((0, "", 1), (1, "", 1), (5, "USDX", 0)))
 def test_the_question_of_a_table_stands_on_a_row_that_enters_the_ledger(place, cell, first, newest):
-    """The first row names no time or no account. One whose currency nobody can read counts, its currency open."""
+    """The first row names no time or no account. One whose currency nobody can read counts, its currency open, and asks
+    for that currency alone: the answer reaches no row in CNY, so these ask too (ruling of 2027-01-02)."""
     rows = [[f"2024-01-{day:02d} 10:00:00", "SYN-OWN", "SYN-PEER", "", amount, "CNY"] for day, (amount, _) in enumerate(APART, 1)]
     rows[0][place] = cell
     found = printed([*PLAIN, "币种"], rows, newest)
     assert (found[0][0] in {"in", "out"}) == (first == 0)
-    assert [place for place in asking(found) if found[place][0] in {"in", "out"}] == [first]
+    assert [place for place in asking(found) if found[place][0] in {"in", "out"}] == ([0, 1] if cell == "USDX" else [first])
 
 
 @NEWEST

@@ -452,6 +452,24 @@ def page_witnesses(facts, unavailable, bounds, plan):
     return approved
 
 
+def _only_payment_before(facts, unavailable, page_pairs):
+    """Pairs of a table of one's own account that bears no numbers: a minus that says 冲正 and copies the ends of the one
+    payment of its amount between the two before it. Nothing else in the table may be what it takes back."""
+    found, by_place, by_amount = {}, {(e.path, e.row): e for e in facts}, defaultdict(list)
+    for entry in facts:
+        by_amount[entry.path, entry.currency, entry.amount].append(entry)
+    for place, (_, partner) in ((sign.two_ended(facts, unavailable) or {}).get("direction") or {}).items():
+        entry = by_place[place]
+        if not entry.reversal or not entry.negative or entry.waits or entry.original_number or entry.number:
+            continue
+        alike = [e for e in by_amount[entry.path, entry.currency, entry.amount] if e is not entry]
+        if [e.row for e in alike] == [partner] and not alike[0].failed and not alike[0].number and not alike[0].waits and (
+                alike[0].ends == entry.ends and all(map(whole, entry.ends)) and alike[0].time <= entry.time
+                and sign._apart(alike[0], entry) <= sign.ADJACENT_DAYS):
+            found[place] = partner
+    return found
+
+
 def resolve(facts, unavailable, plan, *, page_pairs=None):
     """Check all plausible originals before making any exclusion.
 
@@ -464,6 +482,7 @@ def resolve(facts, unavailable, plan, *, page_pairs=None):
     records = {r["record_no"]: r for r in plan["records"] if r["member_path"] in paths}
     scoped = {r["member_path"] for r in records.values() if sign.ENDS_BOOK in r["details"]}
     result = sign.two_ended([e for e in facts if e.path not in scoped], unavailable) or {"direction": {}, "marks": {}}
+    unnumbered = _only_payment_before([e for e in facts if e.path in scoped], unavailable, page_pairs)
     # In a bare table F69 also has local-only rules (a copied flag, a
     # minus, a nearest payment, a sole open state or a date). Only the
     # affirmative, numbered reciprocal case can supply a portable proof.
@@ -631,6 +650,11 @@ def resolve(facts, unavailable, plan, *, page_pairs=None):
                 result["marks"][place] = {"role": role, "endpoints": text}
                 if one["identity"]:
                     result["marks"][place]["identity"] = one["identity"]
+    for (path, back), original in unnumbered.items():
+        # Local to this table: no portable proof is written.
+        for at, partner, role in ((back, original, "reversal"), (original, back, "reversed")):
+            result["direction"][path, at] = ("pair", partner)
+            result["marks"][path, at] = {"role": role}
     return result
 
 
@@ -725,10 +749,10 @@ def event_profile(readings, profile):
 
 def registered(readings, profile):
     return (readings.get(return_interval.RECEIPT_KEY) in (READING, RANGE_READING, POSITION_READING)
-            and readings.get(sign.RECEIPT_KEY) in {"amount-sign-reading-v31", "amount-sign-reading-v32", "amount-sign-reading-v33", "amount-sign-reading-v34"}
+            and readings.get(sign.RECEIPT_KEY) in {"amount-sign-reading-v31", "amount-sign-reading-v32", "amount-sign-reading-v33", "amount-sign-reading-v34", "amount-sign-reading-v35"}
             and (readings.get("table_structure") in ("table-structure-reading-v33", "table-structure-reading-v34",
                                                      "table-structure-reading-v35", "table-structure-reading-v36",
-                                                     "table-structure-reading-v37", "table-structure-reading-v38")
+                                                     "table-structure-reading-v37", "table-structure-reading-v38", "table-structure-reading-v39")
                  or event_profile(readings, profile)))
 
 

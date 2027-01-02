@@ -414,6 +414,20 @@ def test_time_order_sorts_by_first_leg_and_flags_chronological_continuity(client
     results = run(client, case, algorithms=["paths"], path_src="共同", path_dst="Z", path_order="time")
     assert results["paths"]["order"] == "time"
     assert results["paths"]["paths"][0]["continuous"] is True
+
+@pytest.mark.parametrize("order", ["amount", "time"])
+def test_a_path_that_runs_backwards_is_told_apart_in_either_order(client, database, make_case, order):
+    case = make_case("Synthetic backward path")
+    insert_flow(database, case, "X", "Y", "1.00", minute=1, payer_name="共同")
+    insert_flow(database, case, "Y", "Z", "1.00", minute=2)
+    insert_flow(database, case, "W", "V", "5.00", minute=5, payer_name="共同")
+    insert_flow(database, case, "V", "Z", "5.00", minute=0)
+    params = {"algorithms": ["paths"], "path_src": "共同", "path_dst": "Z", "path_order": order}
+    text = client.post("/api/analysis/report", json={"case_id": case, "params": params}).text
+    assert "2026-01-01 10:05:00 → 2026-01-01 10:00:00（时序不连续）" in text
+    assert "2026-01-01 10:01:00 → 2026-01-01 10:02:00（时序连续）" in text
+    assert "找到 2 条同币种资金路径（时序连续 1 条、时序不连续 1 条）" in text
+
 def test_cycle_needs_a_start_account_where_every_hop_follows_in_time(client, database, make_case):
     """闭环必须能按时间走完：存在某个起点，使每一跳都不早于上一跳。"""
     # 从 B 起算 10:03 → 10:05 → 10:06 递增；从 A 起算 10:06 → 10:03 是倒流。

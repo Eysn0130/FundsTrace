@@ -95,13 +95,20 @@ function watchRemovedKnowledge(dataDir) {
 // not answer within KNOWLEDGE_DRAFT_WAIT_MS (hung, or busy in a long script) counts as having no draft, so closing,
 // quitting, reloading and the update restart never wait on the knowledge page.
 const KNOWLEDGE_DRAFT_WAIT_MS = 2500;
+// The last canvas write is given a moment as well. It never holds back what the knowledge page answers.
+const DRAFTS_RELEASED = `(() => {
+  const canvas = Promise.resolve(window.FundsCanvasDrafts?.flush?.()).catch(() => {});
+  const moment = new Promise(resolve => setTimeout(resolve, 1500));
+  return Promise.resolve(window.FundsKnowledgeSaveDraft?.() ?? true)
+    .then(answer => answer === true ? Promise.race([canvas, moment]).then(() => true) : answer);
+})()`;
 let knowledgeInstalled = false;
 async function knowledgeDraftReleased(win) {
   if (!workbenchPage(win)) return true;
   const contents = shells.get(win).contents;
   let timer;
   const silent = new Promise(resolve => { timer = setTimeout(() => resolve(true), KNOWLEDGE_DRAFT_WAIT_MS); });
-  const result = await Promise.race([contents.executeJavaScript('window.FundsKnowledgeSaveDraft?.() ?? true')
+  const result = await Promise.race([contents.executeJavaScript(DRAFTS_RELEASED)
     .catch(() => contents.isDestroyed() || !workbenchPage(win)), silent]).finally(() => clearTimeout(timer));
   if (result !== 'held') return result === true;
   if (win.isDestroyed()) return true;

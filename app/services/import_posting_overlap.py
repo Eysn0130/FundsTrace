@@ -1268,7 +1268,8 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v26 binds customer, issuing bank and sub-account to their registered physical roles on each page.
 # v27 retains the separate cell evidence of a two-ended instruction when a customer note joins its summary.
 # v28 compares the complete instruction across all carriers, including a stated own account.
-POSTING_IDENTITY_VERSION = 28
+# v29: a balance that never moves reads like a blank cell beside another file's (import_reprints.still_flows).
+POSTING_IDENTITY_VERSION = 29
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -2048,6 +2049,9 @@ def _instruction_values(columns, cells):
                         if own or field not in ("payer_account", "payee_account") or len(set(items)) > 1))
 
 
+_OWN_ROLES = frozenset(("self_account", "self_card", "self_name", "self_bank"))
+
+
 def _keep_instruction_evidence(details, values):
     """Keep every role, leaving a full clock or other structure note intact."""
     structure = table.table_structure_reading
@@ -2103,8 +2107,13 @@ def instruction_fields(raw):
 
 
 def instruction_conflict(left, right):
-    """Only different values of a shared role can refute a registered match."""
-    return any(a == b and x != y for a, x in left for b, y in right)
+    """Only different values of a shared role can refute a registered match.
+
+    Where both rows write the payer and the payee alike, whose statement printed the row says nothing about the
+    payment: the two parties' own statements hold one payment, not two that are counted in silence (2027-01-02).
+    """
+    ends = all(any(a == b == end and x == y for a, x in left for b, y in right) for end in ("payer_account", "payee_account"))
+    return any(a == b and x != y and not (ends and a in _OWN_ROLES) for a, x in left for b, y in right)
 
 
 def instruction_unknown(left, right):
@@ -3941,8 +3950,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             read_only[key].append(item)
     collisions = {key for key, group in incoming.items() if len(group) > 1 or key in history or key in read_only}
     replays_here = set()
-    similar = import_reprints.candidates(case, incoming, history, replays_here)
-    by_position = {row["_source_row"]: row for row in rows}
+    by_position = import_reprints.by_position(case, plan, rows, excluded)
+    similar = import_reprints.candidates(case, incoming, history, replays_here, by_position.still, excluded)
 
     def file_of(member):
         """The physical file a member belongs to (H2): every sheet of one workbook is one file."""

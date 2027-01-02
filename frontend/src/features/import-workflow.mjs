@@ -8,6 +8,20 @@
 const FOLDER_FILES = 1000, FOLDER_BYTES = 300 * 1024 * 1024, FOLDER_FILE_BYTES = 256 * 1024 * 1024;
 export const FOLDER_LIMIT_MESSAGE = '所选文件夹超过 1000 个文件或 300 MB，不能作为一次导入读取。请压缩为 ZIP（不超过 300 MB）后上传，系统会自动分批并按整份资料判断币种；也可以分成较小的文件夹分别导入。';
 
+/** Whether the original is an archive whose files are each read by their own columns. */
+export function isPacked(preview) {
+  return !!preview?.table_summary?.profile?.startsWith('funds-trace-table-archive-');
+}
+
+/** The columns of one file inside an archive as the user left them, or nothing where the file is not one table with one heading. */
+export function packedMapping(item, member) {
+  const tables = (item.preview?.table_summary?.documents ?? []).filter(row => row.member_path === member);
+  const own = tables.length === 1 && tables[0].header_rows?.length === 1 ? tables[0] : undefined;
+  if (!own) return undefined;
+  const chosen = item.memberMappings?.find(row => row.member_path === member);
+  return { member_path: member, mode: chosen?.mode ?? (own.mode || item.mode), mapping: { ...(chosen?.mapping ?? own.mapping) }, columns: own.columns ?? [] };
+}
+
 export function folderBatches(files) {
   const alone = files.filter(file => file.size > FOLDER_FILE_BYTES);
   const rest = files.filter(file => !(file.size > FOLDER_FILE_BYTES));
@@ -66,6 +80,7 @@ export function createImportWorkflow(options) {
   const lifetime = new AbortController(), listeners = new Set();
   const receiptChecks = new WeakMap(), columnWatches = new WeakMap();
   const unconfirmed = '原任务未确认完成，后续文件未上传';
+  const noSpace = failure => failure?.code === 'disk_low';  // A certain no of the service, nothing was written.
   const STOPPED_MESSAGE = '已停止后续文件；已提交任务继续处理';
   const OWED_MESSAGE = '上次没有导完，请重新选择这个文件。';
   const EXPIRED_MESSAGE = '尚未入账，上次的预览已失效，请重新选择这个文件。';
@@ -112,7 +127,7 @@ export function createImportWorkflow(options) {
     if (item.replacement) item.replacement = { ...item.replacement,
       rowsChanged: item.replacement.rowsChanged || item.replacement.previousRows !== value.table_summary?.accepted };
     if (value.batch) item.batch = value.batch;
-    item.directionValues = item.partyColumns = undefined;
+    item.directionValues = item.partyColumns = item.memberMappings = undefined;
     item.mode = value.mode; item.mapping = { ...value.mapping }; item.mappingDrafts[value.mode] = item.mapping; item.referencePolicy = value.reference_policy === 'transaction-reference-v1';
     if (!item.selectionInitialized) { item.marked = value.self_accounts_in_file.map(account => account.account); item.selectionInitialized = true; }
     // An upload over a package limit arrives as batches of whole members; each
@@ -462,6 +477,7 @@ export function createImportWorkflow(options) {
     }
     const value = item.preview;
     const fixedPdf = hasFixedPdfLayout(value);
+    item.refusal = undefined;
     update(item, { phase: 'committing', error: '', job: null });
     try {
       const result = await whenEditable(item, token, () => options.client.commit(item.importId, { mode: value.feedback ? value.mode : item.mode,
@@ -478,6 +494,8 @@ export function createImportWorkflow(options) {
       if (!current(item, token)) return;
       // Stopped before it was sent: still a preview to confirm, with nothing to look up.
       if (failure?.unsentStop) { update(item, { phase: 'ready', error: '' }); return; }
+      // Refused before anything was written: still a preview to confirm, once there is space.
+      if (noSpace(failure)) { item.refusal = failure.message; update(item, { phase: 'ready', error: failure.message }); return; }
       if (obsolete(failure)) retirePreview(item, failure);
       else update(item, { phase: 'unknown', error: failure.message });
       task(item);
@@ -505,7 +523,7 @@ export function createImportWorkflow(options) {
         await poll(item, settledToken, queryingOnly, lifetime.signal);
       }
       // A submission the user stopped before it was sent is back to a preview: theirs is the only stop.
-      if (submitting && alive() && item.phase !== 'done' && !(item.phase === 'ready' && item.stoppedByUser)) stop(unconfirmed);
+      if (submitting && alive() && item.phase !== 'done' && !(item.phase === 'ready' && item.stoppedByUser)) stop(item.refusal ?? unconfirmed);
     } finally {
       lifetime.signal.removeEventListener('abort', cancelRead);
       receiptChecks.delete(item);
@@ -561,7 +579,7 @@ export function createImportWorkflow(options) {
               catch (failure) {
                 if (!current(item, token)) return;
                 // Without a file of its own in this window, or stopped by the user, it is not read another way.
-                if (!selected.length || item.stoppedByUser) { awaitChoice(item, item.stoppedByUser ? '已停止；请重新选择这个文件。' : failure?.status === 400 ? failure.message : OWED_MESSAGE); continue; }
+                if (!selected.length || item.stoppedByUser) { awaitChoice(item, item.stoppedByUser ? '已停止；请重新选择这个文件。' : failure?.status === 400 || failure?.code?.startsWith('disk_') || failure?.code === 'database_stopped' ? failure.message : OWED_MESSAGE, failure?.code?.startsWith('disk_')); continue; }
                 if (!['import_intake_not_staged', 'import_intake_held'].includes(failure?.code)) throw failure;
               }
             }
@@ -596,10 +614,10 @@ export function createImportWorkflow(options) {
             continue;
           }
           const fileFailure = failure?.status === 400 && failure?.failureKind === 'file';
-          update(item, { phase: fileFailure ? 'failed' : 'unknown', error: failure.message });
+          update(item, { phase: fileFailure || noSpace(failure) ? 'failed' : 'unknown', error: failure.message });
           // Read and refused as no statement: it stays listed to be chosen again, but is not an import left unfinished.
           if (fileFailure && item.entry && !item.importId) void selections()?.forget?.([item.entry.entry_id], false, true).catch(() => {});
-          if (!fileFailure) stop(unconfirmed);
+          if (!fileFailure) stop(noSpace(failure) ? failure.message : unconfirmed);
         }
       }
     } finally { if (alive()) { running = false; publish(); } }
@@ -779,11 +797,11 @@ export function createImportWorkflow(options) {
   }
   // A file that cannot go on from its copy and has no file in this window waits to be chosen again, and so does
   // every kept file behind it: none is imported past it.
-  function awaitChoice(item, message = OWED_MESSAGE) {
+  function awaitChoice(item, message = OWED_MESSAGE, forAll = false) {
     for (const row of items.slice(items.indexOf(item))) {
       if (row !== item && !(row.kept && row.phase === 'queued')) continue;
       row.kept = false;
-      Object.assign(row, { phase: 'failed', owed: true, error: row === item ? message : OWED_MESSAGE });
+      Object.assign(row, { phase: 'failed', owed: true, error: row === item || forAll ? message : OWED_MESSAGE });
     }
     publish();
   }
@@ -859,6 +877,7 @@ export function createImportWorkflow(options) {
         ...(choices ? { column_decisions: choices } : {}),
         ...(item.directionValues ? { direction_values: item.directionValues } : {}),
         ...(item.partyColumns ? { party_columns: item.partyColumns } : {}),
+        ...(item.memberMappings ? { member_mappings: item.memberMappings } : {}),
         ...(referenceChanged ? { reference_policy: item.referencePolicy ? 'transaction-reference-v1' : null } : {}) };
       let value;
       try {
@@ -1128,16 +1147,23 @@ export function createImportWorkflow(options) {
       }
       // What a value means belongs to the column that is the direction now.
       if ((change.mapping ?? item.mapping).direction !== item.mapping.direction || change.mode) item.directionValues = undefined;
+      // In an archive this holds for the one file whose columns changed.
+      for (const file of change.memberMappings ?? []) {
+        const before = packedMapping(item, file.member_path), other = row => row.member_path !== file.member_path;
+        if (before && before.mapping.direction !== file.mapping?.direction) item.directionValues = item.directionValues?.filter(other);
+        const named = new Set(Object.values(file.mapping ?? {}));
+        item.partyColumns = item.partyColumns?.filter(row => other(row) || !named.has(before?.columns[row.column - 1]));
+      }
       // A column the mapping names is no longer one to explain.
       if (change.mode) item.partyColumns = undefined;
       else if (change.mapping && item.partyColumns) {
         const named = new Set(Object.values(change.mapping));
         item.partyColumns = item.partyColumns.filter(row => !named.has(item.preview?.columns?.[row.column - 1]));
       }
-      for (const key of ['mapping', 'mode', 'directionValues', 'partyColumns', 'marked', 'selfAccounts', 'selfAccountsText', 'referencePolicy']) if (Object.hasOwn(change, key)) item[key] = change[key];
+      for (const key of ['mapping', 'mode', 'directionValues', 'partyColumns', 'memberMappings', 'marked', 'selfAccounts', 'selfAccountsText', 'referencePolicy']) if (Object.hasOwn(change, key)) item[key] = change[key];
       if (Object.hasOwn(change, 'selfAccountsText')) item.selfAccounts = change.selfAccountsText.split(/[,，;；\s]+/).filter(Boolean);
       else if (Object.hasOwn(change, 'selfAccounts')) item.selfAccountsText = change.selfAccounts.join(',');
-      if (Object.keys(change).some(key => ['mapping', 'mode', 'directionValues', 'partyColumns', 'referencePolicy'].includes(key))) item.dirty = true;
+      if (Object.keys(change).some(key => ['mapping', 'mode', 'directionValues', 'partyColumns', 'memberMappings', 'referencePolicy'].includes(key))) item.dirty = true;
       item.autoHeld = item.autoSubmit = false;
       if (item.dirty) {
         columnWatches.delete(item);

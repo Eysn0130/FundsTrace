@@ -557,7 +557,8 @@ def test_a_half_the_strict_pairing_holds_is_known_in_another_file(client, make_c
 @pytest.mark.parametrize("order", list(itertools.permutations(("said", "bare"))))
 @pytest.mark.parametrize("strict", [True, False], ids=["strict-pair", "read-pair"])
 @pytest.mark.parametrize("change,counted,dots", [
-    ({}, 0, 0), ({"余额": ""}, 1, 1), ({"交易流水号": ""}, 1, 1),  # Alike as far as both write: not proved, asked.
+    ({}, 0, 0), ({"余额": ""}, 1, 1),  # Alike as far as both write: not proved, asked.
+    ({"交易流水号": ""}, 0, 0),  # One second, balance, way and other party prove the row without its number (fault 20).
     ({"交易流水号": "N9"}, 1, 0), ({"余额": "8.00"}, 1, 0), ({"交易时间": "2026-01-10 10:06:01"}, 1, 0)])
 def test_a_reversal_another_file_prints_without_its_wording(client, make_case, order, strict, change, counted, dots):
     """One file says 冲正 and holds the pair; another prints the same two rows, the second with a blank summary.
@@ -934,7 +935,7 @@ def test_the_reversal_of_a_row_not_successful_says_so_and_counts_again_without_i
 @pytest.mark.parametrize("why,back,counted,dots", [
     ("the balance returns to what it was", _row("01-10 10:06:00", "进", "300.00", "18500.00", B, "冲账", "N4"), 0, 0),
     ("its number", _row("01-10 10:06:00", "进", "300.00", "", B, "冲账", "SYN0000300"), 0, 0),
-    ("neither", _row("01-10 10:06:00", "进", "300.00", "", B, "冲账", "N4"), 2, 0),
+    ("neither", _row("01-10 10:06:00", "进", "300.00", "", B, "冲账", "N4"), 2, 1),  # Counted, and never in silence (2027-01-02).
     ("the other party written otherwise", _row("01-10 10:06:00", "进", "300.00", "18500.00", C, "冲账", "N4"), 2, 1),
 ])
 def test_an_offset_pairs_across_files_as_it_does_in_one(client, make_case, why, back, counted, dots):
@@ -946,7 +947,7 @@ def test_an_offset_pairs_across_files_as_it_does_in_one(client, make_case, why, 
         assert source_ledger.reversal_counts(int(cid))["possible_reversal"] == dots, (why, *files)
         if dots and len(files) == 2:
             [row] = db.q_raw("select flow_id from case_reversals where case_id=?", [int(cid)])
-            assert "可能冲正《a.csv》" in case_reversals.note(int(cid), row["flow_id"])
+            assert ("不能确定是否冲回《a.csv》" if why == "neither" else "可能冲正《a.csv》") in case_reversals.note(int(cid), row["flow_id"])
 
 
 @pytest.mark.parametrize("why,number,left,counted", [

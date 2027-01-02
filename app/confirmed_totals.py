@@ -24,7 +24,8 @@ the model's queries) takes the split from here: ``confirmed`` + ``open`` = what 
 *   A counted row whose own registered question is open (``source_ledger.open_questions``) is open where the answer
     changes the sum: whether money moved, whether the statement belongs in the ledger, its scale and its currency
     affect every selection. Direction alone affects an account's sums.
-    So is a row that may be one payment with a row a reversal has taken back, and one whose direction the open question of another row of its table decides (``source_ledger.directions_asked_elsewhere``).
+    So is a row marked as a reversal nobody could pair, with the payment it may take back (``source_ledger.may_leave_with``),
+    and a row that may be one payment with a row a reversal has taken back, and one whose direction the open question of another row of its table decides (``source_ledger.directions_asked_elsewhere``).
 *   While the statements of a case are being compared, or could not be, nothing is confirmed (``state``).
 """
 from bisect import bisect_right
@@ -98,6 +99,10 @@ class Questions:
                 # A direction on this row cannot settle its table's amount.
                 if asked.get(flow) not in _OF_THE_MONEY or item["field"] in ("status", "currency"):
                     asked[flow] = item["field"]
+        # Of a reversal nobody could pair and the payment it may take back both leave, or neither.
+        for flow in source_ledger.may_leave_with(case_id, questions):
+            if asked.get(flow) not in _OF_THE_MONEY:
+                asked[flow] = "status"
         scoped = {flow for flow, field in asked.items() if field in ("account", "unit")}
         for flow in source_ledger.independently_booked(case_id, scoped):
             del asked[flow]
