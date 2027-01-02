@@ -27,8 +27,11 @@ def normalized(value):
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", value))
 
 
+_SIGN_WORDS = re.compile(r"(?:负值|负数|正值|正数).*(?:收入|支出)")
+
+
 def looks_like(value):
-    return isinstance(value, str) and bool(re.search(r"(?:负值|负数|正值|正数).*(?:收入|支出)", value))
+    return isinstance(value, str) and bool(_SIGN_WORDS.search(value))
 
 
 def limits_scope(value):
