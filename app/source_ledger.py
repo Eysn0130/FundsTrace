@@ -1729,7 +1729,7 @@ _STILL_SUSPECT = f"""{_UNPAIRED} and not (coalesce(json_extract_string(r.details
 
 # A file of the case holds what may be the reversal or the payment of this row, and nothing proves it. Where one payment
 # leaves the totals whichever it was (possibly_reversed, equal_beside), the sum stands.
-_UNPROVED_ROLES = ("clock_order", "cited_rival", "unproved_return", "reopened_status", "reversal", "reversed", "print_beside", "other_purpose")
+_UNPROVED_ROLES = ("clock_order", "cited_rival", "unproved_return", "reopened_status", "reversal", "reversed", "print_beside", "other_purpose", "mentioned")
 
 
 def _marked_sql():
@@ -1813,7 +1813,7 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
                     try_cast(json_extract_string(details_json,'$.{DIRECTION_ASKED_BY}') as bigint) end asks_at
             from import_records r left join (
                 select case_id,source_id,record_no,true uncertain,role in ('cited_rival','reopened_status') reopened,
-                    role in ('reversal','reversed','print_beside','other_purpose') beside from case_reversals
+                    role in ('reversal','reversed','print_beside','other_purpose','mentioned') beside from case_reversals
                 where not paired and role in {_UNPROVED_ROLES}) using(case_id,source_id,record_no)
             where case_id=? and (uncertain or contains(details_json,'"{QUESTION}"') or contains(details_json,'"{extra}') or {_marked_sql()})
                 and disposition in ('unresolved','imported','duplicate','non_transaction')

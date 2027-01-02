@@ -164,7 +164,7 @@ def test_a_late_answer_keeps_the_unit_the_rule_settled(client, make_case, models
         "import", import_assessed.CLAIM, "summary__whole_column", import_assessed.question(narrowed), model,
         0.8, None, 300, 0, "0" * 64) for narrowed in (False, True)))
     case = make_case()
-    view = preview(client, case, _csv(_rows(), **UNKNOWN, 摘要="业务事由"))
+    view = preview(client, case, _csv(_rows(), **UNKNOWN, 摘要="Ledger Note"))
     assert import_queue.settle(client.app, 10)
     [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
     assert complete(client, case, view, ready=True)["result"]["ok"] == 24
@@ -220,8 +220,9 @@ def _without_unit(rows):
 
 
 @pytest.mark.parametrize("seen", [True, False], ids=["withheld", "refused_by_the_parser"])
-@pytest.mark.parametrize("good", [{**UNKNOWN}, {"余额": "当前余额"}], ids=["unit", "balance_rule"])
+@pytest.mark.parametrize("good", [{**UNKNOWN}, {"余额": "Ledger Balance"}], ids=["unit", "balance_rule"])
 def test_one_region_left_open_takes_nothing_from_another(client, make_case, monkeypatch, seen, good):
+    # Ledger Balance: a heading no rule names. 当前余额 is read by its own steps.
     if not seen:
         monkeypatch.setattr(import_readings, "_silent_beside", lambda *_args: False)
     rows = _rows(scale=100 if "交易金额" in good else 1)
@@ -261,7 +262,7 @@ def test_a_rule_refused_after_a_reading_leaves_the_preview_the_session_holds(cli
     monkeypatch.setattr(imports, "repreview", repreview)
     case = make_case()
     view = preview(client, case, _zip(**{"甲/明细.csv": _csv(_rows(), **UNKNOWN),
-                                         "乙/明细.csv": _csv(_rows(scale=1), 余额="当前余额")}), filename="合成.zip")
+                                         "乙/明细.csv": _csv(_rows(scale=1), 余额="Ledger Balance")}), filename="合成.zip")
     assert "unknown_unit" not in view["table_summary"]["reason_counts"]
     job = complete(client, case, view, ready=True)
     # Both files print one ledger: what the second lists again supports the first's rows and adds none.
