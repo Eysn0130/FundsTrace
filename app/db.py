@@ -842,8 +842,7 @@ def canvases_beside():
 
 def canvas_write(operation, size=0):
     """``operation(connection)`` in one transaction. It may read ``cases`` and ``canvases`` and write ``canvases``
-    or ``default_canvas_layouts``,
-    by ``size`` characters.
+    or ``canvas_drafts``, by ``size`` characters.
 
     Saving a canvas needs a few rows of its own, and waited minutes while an import of a large case held the
     writers' lock. While the holder says so (``canvases_beside``) it runs on a connection of its own instead:
@@ -976,11 +975,16 @@ create table if not exists focus_nodes (
     primary key (case_id, account)
 );
 
--- How the default canvas was left: JSON of positions, direction and hand-made lines. It has no row in canvases.
-create table if not exists default_canvas_layouts (
-    case_id integer primary key,
-    layout varchar,
-    updated_at timestamp default current_timestamp
+-- What the user made on a canvas since it was last saved under its name. The default canvas (0) has no name and keeps
+-- all of it here. ``revision`` is renewed with every write and every named save, so that a page that read an earlier
+-- one cannot write over it. ``draft`` is null once the named save holds the work.
+create table if not exists canvas_drafts (
+    case_id integer not null,
+    canvas_id bigint not null,
+    draft varchar,
+    revision varchar not null,
+    updated_at timestamp default current_timestamp,
+    primary key (case_id, canvas_id)
 );
 
 -- A traced step the rule could not decide (F31): the anchor's dot on that canvas.
@@ -1679,6 +1683,11 @@ def _migrate(c):
                   "select case_id, flow_id, 0, tracked_at from tracked_flows")
         c.execute("drop table tracked_flows")
         c.execute("alter table tracked_flows_new rename to tracked_flows")
+
+    # The default canvas kept its arrangement alone in a table of its own. It is a draft like any other now.
+    if c.execute("select 1 from information_schema.tables where table_name='default_canvas_layouts'").fetchone():
+        c.execute("insert or ignore into canvas_drafts select case_id, 0, layout, 'arrangement', updated_at from default_canvas_layouts")
+        c.execute("drop table default_canvas_layouts")
 
 
 def _migrate_source_operations(c):
